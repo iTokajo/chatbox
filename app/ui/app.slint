@@ -1,0 +1,2405 @@
+import { ListView, LineEdit, Button, Slider, TextEdit, ScrollView } from "std-widgets.slint";
+
+export struct ReactorItem {
+    name: string,
+    emoji: string,
+    mine: bool,
+}
+
+export struct ReactChip {
+    emoji: string,
+    count: int,
+    mine: bool,
+}
+
+export struct ChatItem {
+    id: string,
+    pinned: bool,
+    sep-above: bool,   // first regular chat after the pinned ones: a separator line above it
+    title: string,
+    snippet: string,
+    time: string,
+    unread: bool,
+    encrypted: bool,
+    letter: string,
+    avatar: image,
+    has-avatar: bool,
+    // Groups without a picture: two members' avatars combined.
+    composite: bool,
+    a-img: image,
+    a-has: bool,
+    b-img: image,
+    b-has: bool,
+}
+
+export struct EmojiRow {
+    items: [string],
+}
+
+export struct HeadItem {
+    img: image,
+    has-img: bool,
+    letter: string,
+    name: string,
+}
+
+export struct MenuEntry {
+    id: string,
+    label: string,
+    icon: string,
+}
+
+export struct ForwardRow {
+    id: string,
+    title: string,
+    img: image,
+    has-img: bool,
+    letter: string,
+    selected: bool,
+}
+
+export struct MsgItem {
+    // Message holds a short-video link (Short / reel / TikTok): can be sent as a video file.
+    short-video: bool,
+    // Small pictures of the people whose newest read message this is.
+    heads: [HeadItem],
+    has-heads: bool,
+    heads-more: int,
+    row-id: string,
+    msg-id: string,
+    sender-id: string,
+    // Group chats: the sender's picture next to their first message in a run.
+    avatar-space: bool,
+    show-avatar: bool,
+    avatar: image,
+    has-avatar: bool,
+    letter: string,
+    // Reply quote shown above the bubble.
+    has-reply: bool,
+    reply-id: string,
+    reply-sender: string,
+    reply-text: string,
+    // Thumbnail of the quoted message's photo/video (if any).
+    reply-img: image,
+    reply-has-img: bool,
+    reply-video: bool,
+    reactions: [ReactChip],
+    // Reaction pill on the bubble corner: up to 3 emoji + total, and who reacted with what.
+    has-reactions: bool,
+    react-summary: string,
+    reactors: [ReactorItem],
+    highlight: bool,
+    text: string,
+    sender: string,
+    from-me: bool,
+    time: string,
+    show-sender: bool,
+    // "text", "image" (photo/GIF/sticker), "tile" (video/voice/file) or "link"
+    kind: string,
+    img: image,
+    has-img: bool,
+    img-w: length,
+    img-h: length,
+    title: string,
+    sub: string,
+    icon: string,
+    key: string,
+    url: string,
+    // Text with clickable links (markdown), when the message contains URLs.
+    rich: styled-text,
+    links: [string],
+    // Link preview card shown inside the bubble, under the text.
+    has-card: bool,
+    card-title: string,
+    card-desc: string,
+    card-domain: string,
+    card-url: string,
+    card-img: image,
+    has-card-img: bool,
+    // The card will have an image: keep its space reserved while it loads.
+    card-img-space: bool,
+}
+
+export struct StagedItem {
+    name: string,
+    img: image,
+    has-img: bool,
+    status: string,
+}
+
+export struct GridItem {
+    key: string,
+    img: image,
+    has-img: bool,
+    icon: string,
+}
+
+export struct GridRow {
+    items: [GridItem],
+}
+
+export struct ListRow {
+    key: string,
+    url: string,
+    icon: string,
+    title: string,
+    sub: string,
+}
+
+component Avatar inherits Rectangle {
+    in property <string> letter;
+    in property <length> size: 44px;
+    in property <image> img;
+    in property <bool> has-img;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: has-img ? #3a3b3c : #4e4f50;
+    clip: true;
+    if has-img: Image { width: parent.width; height: parent.height; source: root.img; image-fit: cover; }
+    // No picture: a generic head-and-shoulders silhouette.
+    if !has-img: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 40; viewbox-height: 40;
+        commands: "M 20 8.5 A 6.5 6.5 0 1 0 20.01 8.5 Z M 7 36 Q 8 24.5 20 24.5 Q 32 24.5 33 36 Z";
+        fill: #8a8d91;
+    }
+}
+
+// Group without a picture: two members, top-left and bottom-right, with a ring between them.
+component GroupAvatar inherits Rectangle {
+    in property <length> size: 44px;
+    in property <image> a-img;
+    in property <bool> a-has;
+    in property <image> b-img;
+    in property <bool> b-has;
+    in property <color> ring: #242526;
+    width: size;
+    height: size;
+    Avatar { x: 0; y: 0; size: root.size * 0.62; img: root.a-img; has-img: root.a-has; }
+    Rectangle {
+        x: root.size * 0.38 - 2px; y: root.size * 0.38 - 2px;
+        width: root.size * 0.62 + 4px; height: self.width;
+        border-radius: self.width / 2;
+        background: root.ring;
+        Avatar { x: 2px; y: 2px; size: root.size * 0.62; img: root.b-img; has-img: root.b-has; }
+    }
+}
+
+component ChatRow inherits Rectangle {
+    in property <ChatItem> chat;
+    in property <bool> selected;
+    in property <int> index;
+    // Shared drag state (owned by the window): which pinned row is dragged and how far.
+    in property <int> drag-from: -1;
+    in property <length> drag-dy;
+    in property <int> pinned-count;
+    callback clicked();
+    callback menu-at(length, length);
+    callback drag-start(int);
+    callback drag-move(length);
+    callback drag-end(int, bool); // landing index, cancelled
+    property <bool> pressed;
+    property <length> py;
+    property <bool> me-dragging: root.drag-from == root.index && root.drag-from >= 0;
+    // Where the dragged row would land (crossing a row's midpoint moves the gap).
+    property <length> min-off: -root.drag-from * 68px;
+    property <length> max-off: (root.pinned-count - 1 - root.drag-from) * 68px;
+    property <length> applied: max(root.min-off, min(root.max-off, root.drag-dy));
+    property <int> target: root.drag-from + round(root.applied / 68px);
+    property <length> shift: root.drag-from < 0 || root.me-dragging || root.index >= root.pinned-count ? 0px
+        : (root.drag-from < root.target && root.index > root.drag-from && root.index <= root.target) ? -68px
+        : (root.target < root.drag-from && root.index >= root.target && root.index < root.drag-from) ? 68px : 0px;
+    animate shift { duration: 140ms; easing: ease-out; }
+    height: chat.sep-above ? 81px : 68px;
+    z: me-dragging ? 10 : 0;
+    if chat.sep-above: Rectangle {
+        y: 0; height: 13px;
+        HorizontalLayout {
+            padding-left: 12px; padding-right: 12px;
+            spacing: 8px;
+            Rectangle { height: 1px; y: 6px; background: #3a3b3c; horizontal-stretch: 1; }
+        }
+    }
+    row := Rectangle {
+        y: (chat.sep-above ? 13px : 0px) + (root.me-dragging ? root.applied : root.shift);
+        height: 68px;
+        background: root.me-dragging ? #3e4042 : selected ? #3a3b3c : touch.has-hover ? #2d2e2f : transparent;
+        border-radius: 8px;
+        drop-shadow-blur: root.me-dragging ? 12px : 0px;
+        drop-shadow-color: #000000a0;
+    touch := TouchArea {
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) {
+                root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.pressed = true; root.py = self.mouse-y;
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                if (root.me-dragging) {
+                    // (handled at window level)
+                } else if (root.pressed && root.drag-from < 0 && abs(self.mouse-y - root.py) <= 4px) {
+                    root.clicked();
+                }
+                root.pressed = false;
+            }
+        }
+        moved => {
+            if (root.pressed && root.chat.pinned) {
+                // Pointer travel since press (the row follows the pointer, so add its offset back).
+                if (root.drag-from < 0 && abs(self.mouse-y - root.py) > 4px) {
+                    // From here the window follows the pointer (moves, release, Esc, focus loss),
+                    // so a list refresh or a fast move can't leave the row stuck.
+                    root.drag-start(root.index);
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 12px;
+        if !chat.composite: Avatar { letter: chat.letter; img: chat.avatar; has-img: chat.has-avatar; }
+        if chat.composite: GroupAvatar { a-img: chat.a-img; a-has: chat.a-has; b-img: chat.b-img; b-has: chat.b-has; ring: selected ? #3a3b3c : #242526; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: chat.title;
+                    color: #e4e6eb;
+                    font-size: 15px;
+                    font-weight: chat.unread ? 700 : 500;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if chat.pinned: Path {
+                    width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24;
+                    commands: "M 9 3 L 15 3 L 14 10 L 18 14 L 6 14 L 10 10 Z M 12 14 L 12 21";
+                    stroke: #8a8d91; stroke-width: 2px; fill: transparent;
+                }
+                Text { text: chat.time; color: #b0b3b8; font-size: 12px; }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: chat.snippet;
+                    color: chat.unread ? #e4e6eb : #b0b3b8;
+                    font-weight: chat.unread ? 600 : 400;
+                    font-size: 13px;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if chat.unread: Rectangle {
+                    width: 10px; height: 10px; border-radius: 5px; background: #0084ff;
+                    y: (parent.height - self.height) / 2;
+                }
+            }
+        }
+    }
+    }
+}
+
+component LinkCard inherits Rectangle {
+    in property <MsgItem> msg;
+    in property <length> card-width;
+    callback open(string);
+    width: card-width;
+    border-radius: 12px;
+    clip: true;
+    background: msg.from-me ? #00000030 : #ffffff12;
+    VerticalLayout {
+        if msg.card-img-space: Rectangle {
+            height: min(150px, card-width * 0.52);
+            background: #00000030;
+            if msg.has-card-img: Image { width: parent.width; height: parent.height; source: msg.card-img; image-fit: cover; }
+        }
+        VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            if msg.card-title != "": Text {
+                text: msg.card-title; color: white; font-size: 14px; font-weight: 600;
+                wrap: word-wrap;
+            }
+            if msg.card-desc != "": Text {
+                text: msg.card-desc; color: #ffffffb0; font-size: 12px;
+                wrap: word-wrap;
+            }
+            Text { text: msg.card-domain; color: #ffffff90; font-size: 11px; overflow: elide; }
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { root.open(msg.card-url); } }
+}
+
+
+
+// Flat accent-blue composer icons, drawn by us.
+component ComposerIcon inherits Rectangle {
+    in property <string> kind; // attach, smile, send, like, search, media, prev, next, up, down, close
+    in property <length> size: 36px;
+    in property <color> tint: #0a7cff;
+    in property <string> tip;
+    in property <bool> active;
+    callback clicked();
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: ta.pressed ? #ffffff22 : ta.has-hover ? #ffffff12 : active ? #0a7cff33 : transparent;
+    property <color> c: root.tint;
+    if kind == "search": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 10.5 3 A 7.5 7.5 0 1 0 10.51 3 Z M 16 16 L 21 21";
+        stroke: root.c; stroke-width: 2.2px; fill: transparent;
+    }
+    if kind == "media": Path {
+        width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 7 6 L 7 4.5 Q 7 3 8.5 3 L 19.5 3 Q 21 3 21 4.5 L 21 15.5 Q 21 17 19.5 17 L 18 17 M 3 8.5 Q 3 7 4.5 7 L 15.5 7 Q 17 7 17 8.5 L 17 19.5 Q 17 21 15.5 21 L 4.5 21 Q 3 21 3 19.5 Z M 3 18 L 7.5 13.5 L 10.5 16.5 L 12.5 14.5 L 17 19";
+        stroke: root.c; stroke-width: 1.9px; fill: transparent;
+    }
+    if kind == "prev" || kind == "next" || kind == "up" || kind == "down": Path {
+        width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24;
+        commands: kind == "prev" ? "M 15 4 L 7 12 L 15 20" : kind == "next" ? "M 9 4 L 17 12 L 9 20" : kind == "up" ? "M 4 15 L 12 7 L 20 15" : "M 4 9 L 12 17 L 20 9";
+        stroke: root.c; stroke-width: 2.4px; fill: transparent;
+    }
+    if kind == "close": Path {
+        width: 16px; height: 16px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 5 5 L 19 19 M 19 5 L 5 19";
+        stroke: root.c; stroke-width: 2.4px; fill: transparent;
+    }
+    if kind == "pin": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 9 3 L 15 3 L 14 10 L 18 14 L 6 14 L 10 10 Z M 12 14 L 12 21";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "gear": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 8.5 A 3.5 3.5 0 1 0 12.01 8.5 Z M 12 2 L 12 5 M 12 19 L 12 22 M 2 12 L 5 12 M 19 12 L 22 12 M 4.9 4.9 L 7 7 M 17 17 L 19.1 19.1 M 4.9 19.1 L 7 17 M 17 7 L 19.1 4.9";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "head": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 3 A 9 9 0 1 0 12.01 3 Z M 12 7.5 A 2.8 2.8 0 1 0 12.01 7.5 Z M 6.8 18.2 Q 12 12 17.2 18.2";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "copy": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 8 8 L 8 5 Q 8 3 10 3 L 19 3 Q 21 3 21 5 L 21 14 Q 21 16 19 16 L 16 16 M 3 10 Q 3 8 5 8 L 14 8 Q 16 8 16 10 L 16 19 Q 16 21 14 21 L 5 21 Q 3 21 3 19 Z";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "save": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 3 L 12 15 M 7 10 L 12 15 L 17 10 M 4 17 L 4 20 L 20 20 L 20 17";
+        stroke: root.c; stroke-width: 2.2px; fill: transparent;
+    }
+    if kind == "external": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 14 3 L 21 3 L 21 10 M 21 3 L 11 13 M 18 14 L 18 19 Q 18 21 16 21 L 5 21 Q 3 21 3 19 L 3 8 Q 3 6 5 6 L 10 6";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "forward": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 14 5 L 21 11 L 14 17 M 21 11 L 10 11 Q 3 11 3 18 L 3 20";
+        stroke: root.c; stroke-width: 2.2px; fill: transparent;
+    }
+    if kind == "chat": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4 5 Q 4 3 6 3 L 18 3 Q 20 3 20 5 L 20 14 Q 20 16 18 16 L 10 16 L 5 20 L 6 16 Q 4 16 4 14 Z";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "play": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 7 4 L 20 12 L 7 20 Z";
+        fill: root.c;
+    }
+    if kind == "pause": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z";
+        fill: root.c;
+    }
+    if kind == "volume" || kind == "muted": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z";
+        fill: root.c;
+    }
+    if kind == "volume": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 15.5 8.5 Q 18 12 15.5 15.5 M 18.5 5.5 Q 23 12 18.5 18.5";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "muted": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 15 9 L 21 15 M 21 9 L 15 15";
+        stroke: root.c; stroke-width: 2.2px; fill: transparent;
+    }
+    if kind == "attach": Path {
+        width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 4 5 Q 4 3 6 3 L 18 3 Q 20 3 20 5 L 20 19 Q 20 21 18 21 L 6 21 Q 4 21 4 19 Z M 4 16 L 9 11 L 13 15 L 15.5 12.5 L 20 17 M 15.5 7.5 A 1.6 1.6 0 1 0 15.51 7.5 Z";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "smile": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 12 2 A 10 10 0 1 0 12.01 2 Z M 7.5 14 Q 12 18.5 16.5 14";
+        stroke: root.c; stroke-width: 2px; fill: transparent;
+    }
+    if kind == "smile": Path {
+        width: 20px; height: 20px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 8.8 9.3 A 1.3 1.3 0 1 0 8.81 9.3 Z M 15.2 9.3 A 1.3 1.3 0 1 0 15.21 9.3 Z";
+        fill: root.c;
+    }
+    if kind == "send": Path {
+        width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 3 3 L 21 12 L 3 21 L 6 12 Z";
+        fill: root.c;
+    }
+    if kind == "send": Path {
+        width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 6 12 L 13 12";
+        stroke: #18191a; stroke-width: 1.6px; fill: transparent;
+    }
+    if kind == "like": Path {
+        width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24;
+        commands: "M 3 10 L 6.5 10 L 6.5 21 L 3 21 Z M 8 10.5 L 12 3.5 Q 14.5 3.5 14.5 6.5 L 14 9.5 L 19.5 9.5 Q 21.5 9.5 21 11.8 L 19.6 19 Q 19.2 21 17.2 21 L 8 21 Z";
+        fill: root.c;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    // Hover label (Slint has no public tooltip widget).
+    if ta.has-hover && root.tip != "": Rectangle {
+        y: root.height + 4px;
+        x: (root.width - self.width) / 2;
+        width: tiptext.preferred-width + 14px;
+        height: 22px;
+        border-radius: 6px;
+        background: #000000d8;
+        tiptext := Text { text: root.tip; color: white; font-size: 11px; }
+    }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 30px;
+    border-radius: 6px;
+    background: mt.has-hover ? #ffffff14 : transparent;
+    Text { x: 10px; text: label; color: #e4e6eb; font-size: 13px; vertical-alignment: center; }
+    mt := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component GhostIcon inherits Rectangle {
+    in property <string> kind; // "smile", "reply", "more"
+    callback clicked();
+    out property <bool> hovered: ta.has-hover;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: ta.has-hover ? #ffffff14 : transparent;
+    property <color> icon-col: ta.has-hover ? #e4e6eb : #8a8d91;
+    if kind == "smile": Path {
+        width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+        commands: "M 9 1.5 A 7.5 7.5 0 1 0 9.01 1.5 Z M 5.5 10.5 Q 9 14 12.5 10.5";
+        stroke: root.icon-col; stroke-width: 1.5px; fill: transparent;
+    }
+    if kind == "smile": Path {
+        width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+        commands: "M 6.4 7 A 0.9 0.9 0 1 0 6.41 7 Z M 11.6 7 A 0.9 0.9 0 1 0 11.61 7 Z";
+        fill: root.icon-col;
+    }
+    if kind == "reply": Path {
+        width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+        commands: "M 7 4 L 3 8 L 7 12 M 3 8 L 10 8 Q 15 8 15 13 L 15 14";
+        stroke: root.icon-col; stroke-width: 1.5px; fill: transparent;
+    }
+    if kind == "more": Path {
+        width: 18px; height: 18px; viewbox-width: 18; viewbox-height: 18;
+        commands: "M 9 2.5 A 1.3 1.3 0 1 0 9.01 2.5 Z M 9 7.7 A 1.3 1.3 0 1 0 9.01 7.7 Z M 9 12.9 A 1.3 1.3 0 1 0 9.01 12.9 Z";
+        fill: root.icon-col;
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component ActionIcons inherits HorizontalLayout {
+    in property <bool> show;
+    in property <MsgItem> msg;
+    callback react(string);
+    callback reply();
+    callback copy-text(string);
+    callback open-link(string);
+    callback more-emoji();
+    callback action(string); // copy-message, copy-image, forward, send-as-video
+    callback menu-at(length, length); // open the message menu at this window position
+    out property <bool> busy: smile.hovered || replyi.hovered || morei.hovered || picker-open || more-open;
+    property <bool> picker-open;
+    property <bool> more-open;
+    alignment: center;
+    spacing: 0px;
+    width: 88px;
+    visible: root.show || root.picker-open || root.more-open;
+    smile := GhostIcon { kind: "smile"; clicked => { root.picker-open = true; picker.show(); } }
+    replyi := GhostIcon { kind: "reply"; clicked => { root.reply(); } }
+    morei := GhostIcon { kind: "more"; clicked => { root.menu-at(morei.absolute-position.x, morei.absolute-position.y + morei.height + 2px); } }
+    picker := PopupWindow {
+        x: msg.from-me ? -150px : -20px;
+        y: -44px;
+        close-policy: close-on-click-outside;
+        changed visible => { if (!self.visible) { root.picker-open = false; } }
+        Rectangle {
+            background: #2d2e2f;
+            border-radius: 20px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                HorizontalLayout {
+                    spacing: 2px;
+                    for e in ["❤️", "😆", "😮", "😢", "😠", "👍"]: Rectangle {
+                        width: 34px; height: 34px; border-radius: 17px;
+                        background: pe.has-hover ? #ffffff1a : transparent;
+                        Text { text: e; font-size: 22px; font-family: "Apple Color Emoji"; }
+                        pe := TouchArea { mouse-cursor: pointer; clicked => { root.react(e); picker.close(); } }
+                    }
+                    Rectangle {
+                        width: 34px; height: 34px; border-radius: 17px;
+                        background: plus.has-hover ? #ffffff1a : #ffffff0d;
+                        Text { text: "+"; color: #e4e6eb; font-size: 20px; }
+                        plus := TouchArea { mouse-cursor: pointer; clicked => { picker.close(); root.more-emoji(); } }
+                    }
+                }
+            }
+        }
+    }
+    more := PopupWindow {
+        x: msg.from-me ? -120px : 0px;
+        y: 30px;
+        close-policy: close-on-click-outside;
+        changed visible => { if (!self.visible) { root.more-open = false; } }
+        Rectangle {
+            background: #2d2e2f;
+            border-radius: 10px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000080;
+            width: 180px;
+            VerticalLayout {
+                padding: 4px;
+                if msg.text != "": MenuRow { label: "Copy message"; clicked => { root.action("copy-message"); more.close(); } }
+                if msg.kind == "image": MenuRow { label: "Copy image"; clicked => { root.action("copy-image"); more.close(); } }
+                if msg.links.length > 0: MenuRow { label: "Copy link"; clicked => { root.copy-text(msg.links[0]); more.close(); } }
+                if msg.links.length > 0: MenuRow { label: "Open in browser"; clicked => { root.open-link(msg.links[0]); more.close(); } }
+                if msg.links.length == 0 && msg.card-url != "": MenuRow { label: "Open in browser"; clicked => { root.open-link(msg.card-url); more.close(); } }
+                MenuRow { label: "Forward…"; clicked => { root.action("forward"); more.close(); } }
+                if msg.short-video: MenuRow { label: "Send as video here"; clicked => { root.action("send-as-video"); more.close(); } }
+            }
+        }
+    }
+}
+
+
+component BubbleRow inherits HorizontalLayout {
+    in property <MsgItem> msg;
+    in property <length> max-bubble: 480px;
+    in property <bool> show-actions;
+    out property <bool> actions-busy: (msg.from-me ? left-icons.busy : right-icons.busy);
+    property <length> above-bubble: msg.kind == "quote" ? 0px : (msg.show-sender ? 18px : 0px);
+    property <length> below-bubble: msg.has-reactions ? 14px : 0px;
+    callback activate();
+    callback link(string);
+    callback copy-link(string);
+    callback react(string);
+    callback reply();
+    callback jump();
+    callback show-reactors();
+    callback more-emoji();
+    callback action(string); // copy-message, copy-image, forward, send-as-video
+    callback menu-at(length, length); // open the message menu at this window position
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: msg.show-sender ? 8px : 1px;
+    padding-bottom: 1px;
+    spacing: 8px;
+    alignment: msg.from-me ? LayoutAlignment.end : LayoutAlignment.start;
+    if msg.avatar-space: VerticalLayout {
+        alignment: end;
+        width: 28px;
+        if msg.show-avatar: Avatar { size: 28px; letter: msg.letter; img: msg.avatar; has-img: msg.has-avatar; }
+    }
+    // Centred on the bubble itself: skip the sender name and reply quote above it and the
+    // reaction pill's room below it.
+    VerticalLayout {
+        width: msg.from-me ? 88px : 0px;
+        padding-top: root.above-bubble;
+        padding-bottom: root.below-bubble;
+        alignment: center;
+        left-icons := ActionIcons {
+            show: root.show-actions && msg.from-me && msg.kind != "quote";
+            msg: msg;
+            react(e) => { root.react(e); }
+            reply => { root.reply(); }
+            copy-text(t) => { root.copy-link(t); }
+            open-link(u) => { root.link(u); }
+            more-emoji => { root.more-emoji(); }
+            action(a) => { root.action(a); }
+            menu-at(x, y) => { root.menu-at(x, y); }
+        }
+    }
+    Rectangle {
+      VerticalLayout {
+        spacing: 2px;
+        alignment: start;
+        if msg.show-sender: HorizontalLayout {
+            padding-left: 12px;
+            height: 16px;
+            Text { text: msg.sender; color: #b0b3b8; font-size: 12px; vertical-alignment: center; }
+        }
+        if msg.has-reply: HorizontalLayout {
+            alignment: msg.from-me ? LayoutAlignment.end : LayoutAlignment.start;
+            height: 44px;
+            Rectangle {
+                border-radius: 12px;
+                background: #ffffff10;
+                max-width: root.max-bubble;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: msg.reply-has-img ? 6px : 10px; padding-top: 3px; padding-bottom: 3px;
+                    spacing: 6px;
+                    // Drawn reply arrow (the ↩ character is missing from the UI font).
+                    VerticalLayout {
+                        alignment: center;
+                        Path {
+                            width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24;
+                            commands: "M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 Q 21 11 21 18 L 21 20";
+                            stroke: #b0b3b8; stroke-width: 2.4px; fill: transparent;
+                        }
+                    }
+                    Text { text: msg.reply-sender + " · " + msg.reply-text; color: #b0b3b8; font-size: 12px; overflow: elide; vertical-alignment: center; max-width: root.max-bubble - (msg.reply-has-img ? 80px : 36px); }
+                    if msg.reply-has-img: Rectangle {
+                        width: 38px; height: 38px;
+                        border-radius: 8px;
+                        clip: true;
+                        Image { width: 38px; height: 38px; source: msg.reply-img; image-fit: cover; }
+                        if msg.reply-video: Path { width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24; commands: "M 7 4 L 20 12 L 7 20 Z"; fill: white; }
+                    }
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.jump(); } }
+            }
+        }
+        if msg.kind == "text" && msg.links.length == 0: Rectangle {
+            background: msg.highlight ? #f0b400 : msg.from-me ? #0084ff : #303030;
+            border-radius: 18px;
+            max-width: root.max-bubble;
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: msg.has-card ? 12px : 8px;
+                spacing: 8px;
+                if msg.text != "": Text {
+                    text: msg.text;
+                    wrap: word-wrap;
+                    color: white;
+                    font-size: 14px;
+                    max-width: root.max-bubble - 24px;
+                }
+                if msg.has-card: LinkCard { msg: msg; card-width: min(300px, root.max-bubble - 24px); open(u) => { root.link(u); } }
+            }
+        }
+        if msg.kind == "text" && msg.links.length > 0: VerticalLayout {
+            Rectangle {
+                background: msg.from-me ? #0084ff : #303030;
+                border-radius: 18px;
+                max-width: root.max-bubble;
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: msg.has-card ? 12px : 8px;
+                    spacing: 8px;
+                    StyledText {
+                        text: msg.rich;
+                        default-color: white;
+                        default-font-size: 14px;
+                        link-color: msg.from-me ? #ffffff : #6cb4ff;
+                        max-width: root.max-bubble - 24px;
+                        link-clicked(l) => { root.link(l); }
+                    }
+                    if msg.has-card: LinkCard { msg: msg; card-width: min(300px, root.max-bubble - 24px); open(u) => { root.link(u); } }
+                }
+            }
+        }
+        if msg.kind == "image": Rectangle {
+            // Scaled down (aspect kept) when the bubble cap is narrower, e.g. in a mini chat.
+            width: min(msg.img-w, root.max-bubble);
+            height: msg.img-h * min(1, root.max-bubble / max(1px, msg.img-w));
+            border-radius: 14px;
+            clip: true;
+            background: #303030;
+            if msg.has-img: Image {
+                width: parent.width;
+                height: parent.height;
+                source: msg.img;
+                image-fit: cover;
+            }
+            if !msg.has-img: Text {
+                text: msg.sub;
+                color: #8a8d91;
+                font-size: 12px;
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
+        }
+        if msg.kind == "vlink" || msg.kind == "vid": Rectangle {
+            width: min(msg.img-w, root.max-bubble);
+            border-radius: 14px;
+            clip: true;
+            background: #303030;
+            VerticalLayout {
+                Rectangle {
+                    height: msg.img-h * min(1, root.max-bubble / max(1px, msg.img-w));
+                    background: #202020;
+                    if msg.has-img: Image { width: parent.width; height: parent.height; source: msg.img; image-fit: cover; }
+                    Rectangle {
+                        width: 52px; height: 52px; border-radius: 26px;
+                        background: #000000a0;
+                        Path {
+                            width: 22px; height: 22px; viewbox-width: 22; viewbox-height: 22;
+                            commands: "M 6 3 L 19 11 L 6 19 Z";
+                            fill: white;
+                        }
+                    }
+                    if msg.icon != "": Rectangle {
+                        x: parent.width - self.width - 8px; y: parent.height - self.height - 8px;
+                        height: 20px; width: dur.preferred-width + 12px;
+                        border-radius: 4px;
+                        background: #000000b0;
+                        dur := Text { text: msg.icon; color: white; font-size: 11px; }
+                    }
+                }
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 2px;
+                    Text { text: msg.sub; color: #b0b3b8; font-size: 11px; overflow: elide; }
+                    // Fixed two-line title area, so the row doesn't grow when the title arrives.
+                    Text { text: msg.title; color: #e4e6eb; font-size: 13px; font-weight: 600; wrap: word-wrap; overflow: elide; height: 34px; vertical-alignment: top; }
+                }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
+        }
+        if msg.kind == "tile": Rectangle {
+            background: msg.from-me ? #0084ff : #303030;
+            border-radius: 14px;
+            min-width: min(220px, root.max-bubble);
+            max-width: root.max-bubble;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Rectangle {
+                    width: 40px; height: 40px; border-radius: 20px;
+                    background: #ffffff22;
+                    Text { text: msg.icon; font-size: 18px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: msg.title; color: white; font-size: 14px; font-weight: 600; overflow: elide; max-width: root.max-bubble - 90px; }
+                    Text { text: msg.sub; color: #ffffffb0; font-size: 12px; }
+                }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
+        }
+        if msg.kind == "link": Rectangle {
+            background: #303030;
+            border-radius: 14px;
+            clip: true;
+            width: min(300px, root.max-bubble);
+            VerticalLayout {
+                if msg.has-img: Image { source: msg.img; image-fit: cover; height: 156px; }
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: msg.title; color: #e4e6eb; font-size: 14px; font-weight: 600; wrap: word-wrap; }
+                    Text { text: msg.sub; color: #b0b3b8; font-size: 12px; overflow: elide; }
+                }
+            }
+            TouchArea { mouse-cursor: pointer; clicked => { root.activate(); } pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } } }
+        }
+        // Room under the bubble for the reaction pill, which sits on the bubble's corner.
+        if msg.has-reactions: Rectangle { height: 12px; }
+      }
+      if msg.has-reactions: Rectangle {
+        x: parent.width - self.width - 8px;
+        y: parent.height - 24px;
+        height: 22px;
+        width: pill-text.preferred-width + 14px;
+        border-radius: 11px;
+        background: #3a3b3c;
+        border-width: 2px;
+        border-color: #18191a;
+        pill-text := Text { text: msg.react-summary; color: #e4e6eb; font-size: 12px; font-family: "Apple Color Emoji"; vertical-alignment: center; horizontal-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => { reactors.show(); } }
+        reactors := PopupWindow {
+            x: msg.from-me ? -160px : 0px;
+            y: 26px;
+            close-policy: close-on-click-outside;
+            Rectangle {
+                background: #2d2e2f;
+                border-radius: 10px;
+                drop-shadow-blur: 8px;
+                drop-shadow-color: #00000080;
+                width: 200px;
+                VerticalLayout {
+                    padding: 6px;
+                    for r in msg.reactors: Rectangle {
+                        height: 30px;
+                        border-radius: 6px;
+                        background: r.mine && ra.has-hover ? #ffffff14 : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 8px; spacing: 8px;
+                            Text { text: r.emoji; font-size: 16px; font-family: "Apple Color Emoji"; vertical-alignment: center; }
+                            Text { text: r.name; color: #e4e6eb; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            if r.mine: Text { text: "Remove"; color: #8a8d91; font-size: 11px; vertical-alignment: center; }
+                        }
+                        ra := TouchArea { mouse-cursor: r.mine ? pointer : default; clicked => { if (r.mine) { root.react(r.emoji); reactors.close(); } } }
+                    }
+                }
+            }
+        }
+      }
+    }
+    // Centred on the bubble itself: skip the sender name and reply quote above it and the
+    // reaction pill's room below it.
+    VerticalLayout {
+        width: !msg.from-me ? 88px : 0px;
+        padding-top: root.above-bubble;
+        padding-bottom: root.below-bubble;
+        alignment: center;
+        right-icons := ActionIcons {
+            show: root.show-actions && !msg.from-me && msg.kind != "quote";
+            msg: msg;
+            react(e) => { root.react(e); }
+            reply => { root.reply(); }
+            copy-text(t) => { root.copy-link(t); }
+            open-link(u) => { root.link(u); }
+            more-emoji => { root.more-emoji(); }
+            action(a) => { root.action(a); }
+            menu-at(x, y) => { root.menu-at(x, y); }
+        }
+    }
+}
+// One conversation row: hover area behind the content, with a short hide delay so the pointer can
+// move from the bubble to its action icons without them flickering away.
+component Bubble inherits Rectangle {
+    in property <MsgItem> msg;
+    in property <length> max-bubble: 480px;
+    callback activate();
+    callback link(string);
+    callback copy-link(string);
+    callback react(string);
+    callback reply();
+    callback jump();
+    callback more-emoji();
+    callback action(string); // copy-message, copy-image, forward, send-as-video
+    callback menu-at(length, length); // open the message menu at this window position
+    property <bool> latched;
+    // Jump-to-message: the target row reports its exact position once laid out.
+    in property <bool> is-target;
+    in property <bool> forced; // tests: show the hover icons
+    callback located(length);
+    Timer {
+        interval: 16ms;
+        running: root.is-target;
+        triggered => { root.located(root.y); }
+    }
+    height: row.preferred-height + (msg.has-heads ? 20px : 0px);
+    hover := TouchArea {
+        changed has-hover => { if (self.has-hover) { root.latched = true; } }
+        pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+    }
+    Timer {
+        interval: 150ms;
+        running: root.latched && !hover.has-hover && !row.actions-busy;
+        triggered => { root.latched = false; }
+    }
+    row := BubbleRow {
+        width: parent.width;
+        y: 0;
+        height: self.preferred-height; // not stretched over the read-head row below
+        msg: root.msg;
+        max-bubble: root.max-bubble;
+        show-actions: hover.has-hover || root.latched || self.actions-busy || root.forced;
+        activate => { root.activate(); }
+        link(u) => { root.link(u); }
+        copy-link(u) => { root.copy-link(u); }
+        react(e) => { root.react(e); }
+        reply => { root.reply(); }
+        jump => { root.jump(); }
+        more-emoji => { root.more-emoji(); }
+        action(a) => { root.action(a); }
+        menu-at(x, y) => { root.menu-at(x, y); }
+    }
+    if msg.has-heads: HorizontalLayout {
+        y: row.preferred-height + 2px;
+        x: 0;
+        width: root.width;
+        height: 16px;
+        padding-right: 14px;
+        spacing: 3px;
+        alignment: end;
+        for h in msg.heads: Avatar { size: 15px; letter: h.letter; img: h.img; has-img: h.has-img; }
+        if msg.heads-more > 0: Text { text: "+" + msg.heads-more; color: #b0b3b8; font-size: 10px; vertical-alignment: center; }
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <string> window-title: "Chatbox";
+    title: window-title;
+    preferred-width: 1080px;
+    preferred-height: 720px;
+    min-width: 640px;
+    min-height: 420px;
+    background: #18191a;
+    default-font-size: 14px;
+
+    in property <[ChatItem]> chats;
+    in property <[MsgItem]> messages;
+    in property <string> current-id;
+    in property <string> current-title;
+    in property <string> current-letter;
+    in property <image> current-avatar;
+    in property <ChatItem> current-chat;
+    in property <bool> current-has-avatar;
+    in property <bool> current-encrypted;
+    in property <string> status;
+    in property <string> self-name;
+    in-out property <string> draft;
+    // Encrypted history (Messenger secure backup PIN)
+    in property <bool> history-banner;
+    in property <string> pin-error;
+    in property <bool> pin-busy;
+    in-out property <bool> pin-dialog-open;
+
+    callback chat-selected(string);
+    callback send(string);
+    callback load-older();
+    callback restore-pin(string);
+
+    // Media
+    callback media-activated(string /* kind */, string /* key */, string /* url */);
+    callback copy-text(string);
+    // Reactions and replies
+    callback react(string /* msg id */, string /* sender id */, string /* emoji */);
+    callback reply-to(string /* msg id */, string /* sender id */);
+    callback jump-to(string /* msg id */);
+    in property <bool> replying;
+    in property <string> reply-banner;
+    callback cancel-reply();
+    // Emoji browser (reactions "+" and the 😊 button by the input)
+    in-out property <bool> emoji-open;
+    in property <[EmojiRow]> emoji-rows;
+    in-out property <int> emoji-tab: 1;
+    in-out property <int> emoji-sel;
+    in-out property <int> emoji-tone;
+    in property <int> emoji-count;
+    callback emoji-for-message(string, string);
+    callback emoji-for-input();
+    callback emoji-search(string);
+    callback emoji-tab-changed(int);
+    callback emoji-tone-changed(int);
+    callback emoji-picked(string);
+    in-out property <string> jump-row;
+    callback message-action(string, string, string); // action, message id, media key
+    // One menu for right-click and ⋮ (bubbles) and right-click in the viewer.
+    in-out property <bool> menu-open;
+    in property <[MenuEntry]> menu-items;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    in-out property <int> menu-sel: -1;
+    callback open-menu(string, string, string, length, length); // context, message id, key, x, y
+    callback menu-pick(string);
+    callback pop-out-head();
+    callback chat-reorder(string, length);
+    in-out property <int> chat-drag-from: -1;
+    callback chat-drag-begin(int);
+    in-out property <length> chat-drag-dy;
+    in property <int> pinned-count;
+    in property <bool> current-is-head;
+    // Settings
+    in-out property <bool> settings-open;
+    in property <int> heads-mode: 1;      // 0 off, 1 new messages + pinned, 2 pinned only
+    in property <bool> heads-hide-front: true;
+    callback heads-settings(int, bool);
+    callback heads-recover(bool); // false: show closed heads again, true: reset position
+    callback viewer-copy();
+    callback viewer-forward();
+    callback viewer-show-in-chat();
+    // Forward picker
+    in-out property <bool> forward-open;
+    in property <[ForwardRow]> forward-rows;
+    in property <string> forward-status;
+    in property <int> forward-count;
+    in property <bool> forward-ask-long; // video over 3 min: send as link instead?
+    callback forward-search(string);
+    callback forward-toggle(string);
+    callback forward-send();
+    callback forward-long-choice(bool); // true = send the video anyway, false = send the link
+    in property <string> test-hover;
+    public function scroll-to-fraction(f: float) {
+        msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, -(msgs.content-height * f) + msgs.visible-height / 3));
+    }
+    // Attachments waiting to be sent
+    in property <[StagedItem]> staged;
+    callback attach-clicked();
+    callback remove-staged(int);
+    in-out property <bool> viewer-open;
+    in property <image> viewer-img;
+    in property <bool> viewer-has-img;
+    in property <string> viewer-caption;
+    in property <string> viewer-external-label: "Open in default app";
+    callback viewer-step(int);
+    // Video playback in the viewer
+    in property <bool> viewer-video;
+    in property <bool> viewer-buffering;
+    in property <bool> viewer-playing;
+    in property <float> viewer-pos;
+    in property <string> viewer-time;
+    in-out property <float> viewer-volume: 1.0;
+    in property <bool> viewer-muted;
+    callback viewer-toggle-play();
+    callback viewer-seek(float);
+    callback viewer-set-volume(float);
+    callback viewer-toggle-mute();
+    callback viewer-closed();
+    callback viewer-save();
+    callback viewer-external();
+    in-out property <bool> browser-open;
+    in-out property <int> browser-tab;
+    in property <[GridRow]> grid-rows;
+    in property <[ListRow]> list-rows;
+    callback browser-changed();
+    callback browser-more();
+    callback grid-clicked(string);
+    callback row-clicked(string, string);
+
+    public function toggle-browser() {
+        if (root.current-id != "") {
+            root.browser-open = !root.browser-open;
+            root.browser-changed();
+        }
+    }
+
+    public function scroll-to-bottom() {
+        msgs.content-y = min(0px, msgs.visible-height - msgs.content-height);
+    }
+    // Keep the view still while older messages are inserted above it.
+    property <length> anchor-h;
+    property <length> anchor-y;
+    property <bool> anchor-on;
+    // Whether the conversation is scrolled to the bottom (follows new messages while true).
+    in-out property <bool> pinned: true;
+    public function anchor-messages() {
+        root.anchor-h = msgs.content-height;
+        root.anchor-y = msgs.content-y;
+        root.anchor-on = true;
+    }
+    public function scroll-up-by(px: length) {
+        msgs.content-y = min(0px, msgs.content-y + px);
+    }
+    public function near-bottom() -> bool {
+        return msgs.content-y <= msgs.visible-height - msgs.content-height + 120px;
+    }
+    in property <bool> loading-older;
+    in property <int> input-lines: 1;
+    callback draft-edited(string);
+    // Window chrome (title bar integrated into the UI)
+    in property <bool> is-mac: true;
+    callback start-drag();
+    callback toggle-maximize();
+    callback minimize();
+    callback close-window();
+    // In-chat search (Cmd/Ctrl+F)
+    in-out property <bool> search-open;
+    in property <string> search-status;
+    callback search-changed(string);
+    callback search-step(int);
+    // Quick switcher over chats (Cmd/Ctrl+K)
+    in-out property <bool> quick-open;
+    in property <[ChatItem]> quick-items;
+    callback quick-changed(string);
+    callback quick-pick(string);
+    // Which part of the conversation is in view (0 = top, 1 = bottom), to load nearby images.
+    callback scrolled(float);
+    // Media browser grid keeps its scroll position across updates.
+    property <length> grid-y-live;
+    property <length> grid-y;
+    property <bool> grid-keep;
+    public function keep-grid() {
+        root.grid-y = root.grid-y-live;
+        root.grid-keep = true;
+    }
+
+    shortcuts := FocusScope {
+      key-pressed(event) => {
+        if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && (event.text == "m" || event.text == "M")) {
+            root.toggle-browser();
+            return accept;
+        }
+        reject
+      }
+      HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: 340px;
+            background: #242526;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+                Rectangle {
+                    height: 44px;
+                    // Empty title-bar space moves the window; double-click zooms.
+                    TouchArea {
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.start-drag(); } }
+                        double-clicked => { root.toggle-maximize(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: root.is-mac ? 76px : 8px;
+                        padding-right: 4px;
+                        spacing: 6px;
+                        Text { text: "Chats"; color: #e4e6eb; font-size: 20px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                        ComposerIcon { kind: "search"; size: 32px; tip: "Find chat (⌘K)"; clicked => { root.quick-open = true; root.quick-changed(""); } }
+                        ComposerIcon { kind: "gear"; size: 32px; tip: "Settings"; clicked => { root.settings-open = true; } }
+                    }
+                }
+                if root.history-banner: Rectangle {
+                    height: 44px;
+                    background: #2d2e2f;
+                    border-radius: 8px;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        Text {
+                            text: "Older encrypted messages are locked";
+                            color: #e4e6eb; font-size: 13px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        Button {
+                            text: "Enter PIN";
+                            primary: true;
+                            clicked => { root.pin-dialog-open = true; }
+                        }
+                    }
+                }
+                ListView {
+                    // No list scrolling while a pinned chat is being dragged.
+                    enabled: root.chat-drag-from < 0;
+                    for chat[ci] in root.chats: ChatRow {
+                        chat: chat;
+                        index: ci;
+                        selected: chat.id == root.current-id;
+                        drag-from: root.chat-drag-from;
+                        drag-dy: root.chat-drag-dy;
+                        pinned-count: root.pinned-count;
+                        clicked => { root.chat-selected(chat.id); }
+                        menu-at(x, y) => { root.open-menu("chat", chat.id, "", x, y); }
+                        drag-start(i) => { root.chat-drag-begin(i); }
+                    }
+                }
+                Text {
+                    text: root.status;
+                    color: #b0b3b8;
+                    font-size: 11px;
+                    overflow: elide;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        // Conversation
+        VerticalLayout {
+            horizontal-stretch: 1;
+            if root.current-id == "": Rectangle {
+                vertical-stretch: 1;
+                Text { text: "Select a chat"; color: #b0b3b8; font-size: 16px; }
+            }
+            Rectangle {
+                height: 52px;
+                background: #18191a;
+                TouchArea {
+                    pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { root.start-drag(); } }
+                    double-clicked => { root.toggle-maximize(); }
+                }
+                if root.current-id == "" && !root.is-mac: HorizontalLayout {
+                    alignment: end;
+                    padding: 8px;
+                    spacing: 4px;
+                    Button { text: "–"; clicked => { root.minimize(); } }
+                    Button { text: "□"; clicked => { root.toggle-maximize(); } }
+                    Button { text: "×"; clicked => { root.close-window(); } }
+                }
+                if root.current-id != "": HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    spacing: 10px;
+                    if !root.current-chat.composite: Avatar { letter: root.current-letter; size: 36px; img: root.current-avatar; has-img: root.current-has-avatar; }
+                    if root.current-chat.composite: GroupAvatar { size: 36px; a-img: root.current-chat.a-img; a-has: root.current-chat.a-has; b-img: root.current-chat.b-img; b-has: root.current-chat.b-has; ring: #18191a; }
+                    Text {
+                        text: root.current-title;
+                        color: #e4e6eb; font-size: 16px; font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.loading-older: Text { text: "Loading older messages…"; color: #b0b3b8; font-size: 12px; vertical-alignment: center; }
+                    if root.search-open: HorizontalLayout {
+                        spacing: 4px;
+                        search-box := LineEdit {
+                            width: 200px;
+                            placeholder-text: "Search in chat";
+                            init => { self.focus(); }
+                            edited(t) => { root.search-changed(t); }
+                            accepted(t) => { root.search-step(1); }
+                        }
+                        Text { text: root.search-status; color: #b0b3b8; font-size: 12px; vertical-alignment: center; min-width: 54px; }
+                        ComposerIcon { kind: "up"; size: 30px; tip: "Newer match"; clicked => { root.search-step(-1); } }
+                        ComposerIcon { kind: "down"; size: 30px; tip: "Older match"; clicked => { root.search-step(1); } }
+                        ComposerIcon { kind: "close"; size: 30px; tint: #b0b3b8; tip: "Close search"; clicked => { root.search-open = false; root.search-changed(""); root.focus-input(); } }
+                    }
+                    if !root.search-open: ComposerIcon { kind: "search"; tip: "Search in chat (⌘F)"; clicked => { root.search-open = true; } }
+                    ComposerIcon { kind: "media"; tip: "Media (⇧⌘M)"; clicked => { root.toggle-browser(); } }
+                    ComposerIcon { kind: "head"; active: root.current-is-head; tip: root.current-is-head ? "Close head" : "Pop out as head"; clicked => { root.pop-out-head(); } }
+                    if !root.is-mac: Button { text: "–"; clicked => { root.minimize(); } }
+                    if !root.is-mac: Button { text: "□"; clicked => { root.toggle-maximize(); } }
+                    if !root.is-mac: Button { text: "×"; clicked => { root.close-window(); } }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: #2f3031; }
+            }
+            // Not virtualized: every row is laid out, so the content height is exact and stays
+            // put while images and previews load (their boxes are sized up front).
+            msgs := ScrollView {
+                vertical-stretch: 1;
+                visible: root.current-id != "";
+                content-width: self.width - 14px;
+                content-height: msgcol.preferred-height;
+                msgcol := VerticalLayout {
+                    // Fixed width (not the visible width, which changes as the scrollbar shows and
+                    // hides) so text never rewraps on its own.
+                    width: msgs.width - 14px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    for m in root.messages: Bubble {
+                        msg: m;
+                        max-bubble: min(560px, (msgs.width - 14px) * 0.65);
+                        activate => { root.media-activated(m.kind, m.key, m.url); }
+                        link(l) => { root.media-activated("link", "", l); }
+                        copy-link(l) => { root.copy-text(l); }
+                        react(e) => { root.react(m.msg-id, m.sender-id, e); }
+                        reply => { root.reply-to(m.msg-id, m.sender-id); }
+                        jump => { root.jump-to(m.reply-id); }
+                        more-emoji => { root.emoji-for-message(m.msg-id, m.sender-id); }
+                        action(a) => { root.message-action(a, m.msg-id, m.key); }
+                        menu-at(x, y) => { root.open-menu("bubble", m.msg-id, m.key, x, y); }
+                        is-target: root.jump-row != "" && m.row-id == root.jump-row;
+                        forced: root.test-hover == "*" || (root.test-hover != "" && m.msg-id == root.test-hover);
+                        located(y) => {
+                            // Target's top about a third down the view, fully visible.
+                            msgs.content-y = min(0px, max(msgs.visible-height - msgs.content-height, -(y - msgs.visible-height / 3)));
+                            root.jump-row = "";
+                        }
+                    }
+                }
+                changed content-height => {
+                    if (root.anchor-on) {
+                        // Older messages were inserted above: keep the same messages in view.
+                        self.content-y = min(0px, max(self.visible-height - self.content-height, root.anchor-y - (self.content-height - root.anchor-h)));
+                        root.anchor-on = false;
+                    } else if (root.pinned) {
+                        // At the bottom: stay there while new things arrive.
+                        self.content-y = min(0px, self.visible-height - self.content-height);
+                    }
+                }
+                // Reaching the top loads the previous page.
+                changed content-y => {
+                    root.pinned = self.content-y <= self.visible-height - self.content-height + 40px;
+                    root.scrolled((-self.content-y + self.visible-height / 2) / max(1px, self.content-height));
+                    if (self.content-y >= 0px && root.messages.length > 0 && self.content-height > self.visible-height) {
+                        root.load-older();
+                    }
+                }
+            }
+            if root.current-id != "" && root.staged.length > 0: Rectangle {
+                height: 92px;
+                background: #1f2021;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; padding-top: 8px;
+                    spacing: 8px;
+                    alignment: start;
+                    for it[i] in root.staged: Rectangle {
+                        width: 128px; height: 76px;
+                        border-radius: 10px;
+                        background: #303030;
+                        clip: true;
+                        if it.has-img: Image { width: parent.width; height: parent.height; source: it.img; image-fit: cover; }
+                        if !it.has-img: Text {
+                            x: 8px; width: parent.width - 16px;
+                            text: "📎 " + it.name; color: #e4e6eb; font-size: 12px; wrap: word-wrap; overflow: elide;
+                        }
+                        if it.status != "": Rectangle {
+                            y: parent.height - 22px; height: 22px;
+                            background: #000000b0;
+                            Text { text: it.status; color: white; font-size: 11px; overflow: elide; width: parent.width - 8px; }
+                        }
+                        Rectangle {
+                            x: parent.width - 24px; y: 4px; width: 20px; height: 20px; border-radius: 10px;
+                            background: #000000b0;
+                            Text { text: "×"; color: white; font-size: 14px; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.remove-staged(i); } }
+                        }
+                    }
+                }
+            }
+            if root.current-id != "" && root.replying: Rectangle {
+                height: 34px;
+                background: #1f2021;
+                HorizontalLayout {
+                    padding-left: 16px; padding-right: 12px;
+                    spacing: 8px;
+                    Text { text: root.reply-banner; color: #b0b3b8; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    Text {
+                        text: "×"; color: #e4e6eb; font-size: 18px; vertical-alignment: center;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.cancel-reply(); } }
+                    }
+                }
+            }
+            // Composer: our own pill (no Fluent underline). It's always present (hidden without a
+            // chat) so the input can keep focus; its height follows the real wrapped text.
+            HorizontalLayout {
+                visible: root.current-id != "";
+                height: root.current-id != "" ? self.preferred-height : 0px;
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: end;
+                    ComposerIcon { kind: "attach"; clicked => { root.attach-clicked(); } }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: #3a3b3c;
+                    border-radius: 18px;
+                    min-height: 36px;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 4px;
+                        spacing: 4px;
+                        VerticalLayout {
+                            alignment: center;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            // One line's real height, measured with the same font.
+                            line-probe := Text { text: "Ag"; font-size: 14px; visible: false; height: 0px; }
+                            box := Flickable {
+                                height: min(input.preferred-height, 6 * line-probe.preferred-height);
+                                content-height: input.preferred-height;
+                                content-width: self.width;
+                                changed content-height => { self.content-y = min(0px, self.height - self.content-height); }
+                                input := TextInput {
+                                    width: box.width;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    font-size: 14px;
+                                    color: #e4e6eb;
+                                    selection-background-color: #0084ff80;
+                                    text <=> root.draft;
+                                    edited => { root.draft-edited(self.text); }
+                                }
+                                if root.draft == "": Text {
+                                    x: 0; y: 0;
+                                    width: box.width;
+                                    horizontal-alignment: left;
+                                    text: "Aa";
+                                    color: #8a8d91;
+                                    font-size: 14px;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            padding-bottom: 2px;
+                            ComposerIcon { kind: "smile"; size: 32px; clicked => { root.emoji-for-input(); } }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    if root.draft != "" || root.staged.length > 0: ComposerIcon { kind: "send"; clicked => { root.send(root.draft); } }
+                    if root.draft == "" && root.staged.length == 0: ComposerIcon { kind: "like"; clicked => { root.send("👍"); } }
+                }
+            }
+        }
+    }
+
+    }
+
+    public function focus-input() {
+        input.focus();
+    }
+    out property <bool> input-focused: input.has-focus;
+
+    // Full-window image viewer
+    if root.viewer-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000e8;
+        viewer-keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.viewer-open = false; root.viewer-closed(); return accept; }
+                if ((event.modifiers.meta || event.modifiers.control) && (event.text == "s" || event.text == "S")) { root.viewer-save(); return accept; }
+                if ((event.modifiers.meta || event.modifiers.control) && (event.text == "c" || event.text == "C")) { root.viewer-copy(); return accept; }
+                if (event.text == " " && root.viewer-video) { root.viewer-toggle-play(); return accept; }
+                if (event.text == Key.LeftArrow && !root.viewer-video) { root.viewer-step(-1); return accept; }
+                if (event.text == Key.RightArrow && !root.viewer-video) { root.viewer-step(1); return accept; }
+                reject
+            }
+            TouchArea { clicked => { if (root.viewer-video) { root.viewer-toggle-play(); } else { root.viewer-open = false; root.viewer-closed(); } } }
+        }
+        if root.viewer-has-img: Rectangle {
+            x: 40px; y: 60px;
+            width: parent.width - 80px;
+            height: parent.height - 120px;
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.viewer-img;
+                image-fit: contain;
+            }
+            TouchArea {
+                clicked => { if (root.viewer-video) { root.viewer-toggle-play(); } else { root.viewer-open = false; root.viewer-closed(); } }
+                pointer-event(ev) => { if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) { root.open-menu("viewer", "", "", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+            }
+        }
+        if !root.viewer-has-img: Text { text: root.viewer-caption == "" ? "Loading…" : root.viewer-caption; color: #b0b3b8; font-size: 15px; }
+        // Small buffering spinner while a video waits for data.
+        if root.viewer-video && root.viewer-buffering && root.viewer-has-img: Rectangle {
+            width: 56px; height: 56px; border-radius: 28px;
+            background: #000000a0;
+            Rectangle {
+                width: 30px; height: 30px;
+                transform-rotation: Math.mod(animation-tick() / 2.5ms, 360) * 1deg;
+                Path {
+                    width: 30px; height: 30px; viewbox-width: 30; viewbox-height: 30;
+                    commands: "M 15 3 A 12 12 0 0 1 27 15";
+                    stroke: white; stroke-width: 3px; fill: transparent;
+                }
+            }
+        }
+        Rectangle { y: 0; height: 60px; background: @linear-gradient(180deg, #000000b0 0%, #00000000 100%); }
+        HorizontalLayout {
+            y: 12px; height: 36px;
+            padding-left: root.is-mac ? 84px : 16px; padding-right: 16px;
+            spacing: 6px;
+            Text { text: root.viewer-caption; color: #e4e6eb; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            if !root.viewer-video: ComposerIcon { kind: "prev"; tint: white; tip: "Previous (←)"; clicked => { root.viewer-step(-1); } }
+            if !root.viewer-video: ComposerIcon { kind: "next"; tint: white; tip: "Next (→)"; clicked => { root.viewer-step(1); } }
+            ComposerIcon { kind: "copy"; tint: white; tip: root.viewer-video ? "Copy frame (⌘C)" : "Copy (⌘C)"; clicked => { root.viewer-copy(); } }
+            ComposerIcon { kind: "save"; tint: white; tip: "Save (⌘S)"; clicked => { root.viewer-save(); } }
+            ComposerIcon { kind: "forward"; tint: white; tip: "Forward"; clicked => { root.viewer-forward(); } }
+            ComposerIcon { kind: "chat"; tint: white; tip: "Show in chat"; clicked => { root.viewer-show-in-chat(); } }
+            ComposerIcon { kind: "external"; tint: white; tip: root.viewer-external-label; clicked => { root.viewer-external(); } }
+            ComposerIcon { kind: "close"; tint: white; tip: "Close (Esc)"; clicked => { root.viewer-open = false; root.viewer-closed(); } }
+        }
+        if root.viewer-video: HorizontalLayout {
+            y: parent.height - 52px; height: 40px;
+            padding-left: 16px; padding-right: 16px;
+            spacing: 10px;
+            ComposerIcon { kind: root.viewer-playing ? "pause" : "play"; tint: white; tip: root.viewer-playing ? "Pause (Space)" : "Play (Space)"; clicked => { root.viewer-toggle-play(); } }
+            Text { text: root.viewer-time; color: #e4e6eb; font-size: 12px; vertical-alignment: center; min-width: 90px; }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0; maximum: 1;
+                value: root.viewer-pos;
+                released(v) => { root.viewer-seek(v); }
+            }
+            ComposerIcon { kind: root.viewer-muted ? "muted" : "volume"; tint: white; tip: root.viewer-muted ? "Unmute" : "Mute"; clicked => { root.viewer-toggle-mute(); } }
+            Slider {
+                width: 110px;
+                minimum: 0; maximum: 1;
+                value <=> root.viewer-volume;
+                changed(v) => { root.viewer-set-volume(v); }
+            }
+        }
+    }
+
+    // Media browser
+    if root.browser-open && !root.viewer-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000a0;
+        TouchArea { clicked => { root.browser-open = false; root.focus-input(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.browser-open = false; return accept; }
+                if ((event.modifiers.control || event.modifiers.meta) && event.modifiers.shift && (event.text == "m" || event.text == "M")) { root.browser-open = false; return accept; }
+                reject
+            }
+        }
+        Rectangle {
+            width: min(parent.width - 80px, 760px);
+            height: parent.height - 80px;
+            background: #242526;
+            border-radius: 12px;
+            TouchArea { }
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.current-title; color: #e4e6eb; font-size: 17px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                    Button { text: "Media"; primary: root.browser-tab == 0; clicked => { root.browser-tab = 0; root.browser-changed(); } }
+                    Button { text: "Files"; primary: root.browser-tab == 1; clicked => { root.browser-tab = 1; root.browser-changed(); } }
+                    Button { text: "Links"; primary: root.browser-tab == 2; clicked => { root.browser-tab = 2; root.browser-changed(); } }
+                    ComposerIcon { kind: "close"; tint: #e4e6eb; tip: "Close (Esc)"; clicked => { root.browser-open = false; root.focus-input(); } }
+                }
+                if root.browser-tab == 0: ListView {
+                    vertical-stretch: 1;
+                    for row in root.grid-rows: HorizontalLayout {
+                        spacing: 4px;
+                        padding-bottom: 4px;
+                        for it in row.items: Rectangle {
+                            width: 172px; height: 172px;
+                            background: #303030;
+                            border-radius: 6px;
+                            clip: true;
+                            if it.has-img: Image { width: parent.width; height: parent.height; source: it.img; image-fit: cover; }
+                            if it.icon != "": Rectangle {
+                                width: 40px; height: 40px; border-radius: 20px; background: #00000090;
+                                Path { width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24; commands: "M 7 4 L 20 12 L 7 20 Z"; fill: white; }
+                            }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.grid-clicked(it.key); } }
+                        }
+                    }
+                    changed content-y => {
+                        root.grid-y-live = self.content-y;
+                        if (self.content-height > self.visible-height && -self.content-y >= self.content-height - self.visible-height - 20px) {
+                            root.browser-more();
+                        }
+                    }
+                    changed content-height => {
+                        if (root.grid-keep) {
+                            self.content-y = max(min(0px, self.visible-height - self.content-height), root.grid-y);
+                            root.grid-keep = false;
+                        }
+                    }
+                }
+                if root.browser-tab != 0: ListView {
+                    vertical-stretch: 1;
+                    for r in root.list-rows: Rectangle {
+                        height: 56px;
+                        border-radius: 8px;
+                        background: ta.has-hover ? #2d2e2f : transparent;
+                        ta := TouchArea { mouse-cursor: pointer; clicked => { root.row-clicked(r.key, r.url); } }
+                        HorizontalLayout {
+                            padding: 8px;
+                            spacing: 10px;
+                            Text { text: r.icon; font-size: 20px; vertical-alignment: center; width: 32px; horizontal-alignment: center; }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: r.title; color: #e4e6eb; font-size: 14px; overflow: elide; }
+                                Text { text: r.sub; color: #b0b3b8; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                    }
+                    changed content-y => {
+                        if (self.content-height > self.visible-height && -self.content-y >= self.content-height - self.visible-height - 20px) {
+                            root.browser-more();
+                        }
+                    }
+                }
+                if (root.browser-tab == 0 && root.grid-rows.length == 0) || (root.browser-tab != 0 && root.list-rows.length == 0): Text {
+                    text: "Nothing here yet. Older items appear as history loads.";
+                    color: #b0b3b8; font-size: 13px; horizontal-alignment: center;
+                }
+            }
+        }
+    }
+
+    // Emoji browser
+    if root.emoji-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        TouchArea { clicked => { root.emoji-open = false; root.focus-input(); } }
+        Rectangle {
+            x: parent.width - self.width - 16px;
+            y: parent.height - self.height - 70px;
+            width: 352px;
+            height: 400px;
+            background: #242526;
+            border-radius: 12px;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #000000a0;
+            TouchArea { }
+            FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.emoji-open = false; root.focus-input(); return accept; }
+                    if (event.text == Key.DownArrow) { root.emoji-sel = min(root.emoji-count - 1, root.emoji-sel + 8); return accept; }
+                    if (event.text == Key.UpArrow) { root.emoji-sel = max(0, root.emoji-sel - 8); return accept; }
+                    if (event.text == Key.RightArrow && event.modifiers.alt) { root.emoji-sel = min(root.emoji-count - 1, root.emoji-sel + 1); return accept; }
+                    if (event.text == Key.LeftArrow && event.modifiers.alt) { root.emoji-sel = max(0, root.emoji-sel - 1); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    LineEdit {
+                        placeholder-text: "Search emoji";
+                        init => { self.focus(); }
+                        edited(t) => { root.emoji-sel = 0; root.emoji-search(t); }
+                        accepted(t) => {
+                            if (root.emoji-count > 0) {
+                                root.emoji-picked(root.emoji-rows[floor(root.emoji-sel / 8)].items[Math.mod(root.emoji-sel, 8)]);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 2px;
+                        for t[i] in ["🕘", "😀", "🐻", "🍔", "⚽", "✈️", "💡", "❤️", "🏁"]: Rectangle {
+                            width: 36px; height: 30px; border-radius: 6px;
+                            background: root.emoji-tab == i ? #3a3b3c : tt.has-hover ? #ffffff10 : transparent;
+                            Text { text: t; font-size: 17px; }
+                            tt := TouchArea { mouse-cursor: pointer; clicked => { root.emoji-tab = i; root.emoji-sel = 0; root.emoji-tab-changed(i); } }
+                        }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for row[ri] in root.emoji-rows: HorizontalLayout {
+                            spacing: 2px;
+                            for e[ci] in row.items: Rectangle {
+                                width: 40px; height: 40px; border-radius: 8px;
+                                background: (ri * 8 + ci == root.emoji-sel) ? #0084ff55 : et.has-hover ? #ffffff14 : transparent;
+                                Text { text: e; font-size: 26px; font-family: "Apple Color Emoji"; }
+                                et := TouchArea { mouse-cursor: pointer; clicked => { root.emoji-picked(e); } }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+                        Text { text: "Skin tone"; color: #8a8d91; font-size: 11px; vertical-alignment: center; }
+                        for c[i] in [#ffcc22, #f7dece, #f3d2a2, #d5ab88, #af7e57, #7c533e]: Rectangle {
+                            width: 16px; height: 16px; border-radius: 8px;
+                            background: c;
+                            border-width: root.emoji-tone == i ? 2px : 0px;
+                            border-color: white;
+                            TouchArea { mouse-cursor: pointer; clicked => { root.emoji-tone = i; root.emoji-tone-changed(i); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Quick switcher (Cmd/Ctrl+K)
+    if root.quick-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000080;
+        TouchArea { clicked => { root.quick-open = false; } }
+        Rectangle {
+            y: 80px;
+            width: min(parent.width - 80px, 520px);
+            height: min(parent.height - 140px, 460px);
+            background: #242526;
+            border-radius: 12px;
+            TouchArea { }
+            FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) { root.quick-open = false; root.focus-input(); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    LineEdit {
+                        placeholder-text: "Jump to a chat or person";
+                        init => { self.focus(); }
+                        edited(t) => { root.quick-changed(t); }
+                        accepted(t) => { if (root.quick-items.length > 0) { root.quick-pick(root.quick-items[0].id); } }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for c in root.quick-items: Rectangle {
+                            height: 48px;
+                            border-radius: 8px;
+                            background: qa.has-hover ? #3a3b3c : transparent;
+                            qa := TouchArea { clicked => { root.quick-pick(c.id); } }
+                            HorizontalLayout {
+                                padding: 6px;
+                                spacing: 10px;
+                                if !c.composite: Avatar { size: 34px; letter: c.letter; img: c.avatar; has-img: c.has-avatar; }
+                                if c.composite: GroupAvatar { size: 34px; a-img: c.a-img; a-has: c.a-has; b-img: c.b-img; b-has: c.b-has; ring: #242526; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: c.title; color: #e4e6eb; font-size: 14px; overflow: elide; }
+                                    Text { text: c.snippet; color: #b0b3b8; font-size: 12px; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.pin-dialog-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000a0;
+        TouchArea { }
+        Rectangle {
+            width: 360px;
+            height: 230px;
+            background: #242526;
+            border-radius: 12px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 12px;
+                Text { text: "Restore encrypted chat history"; color: #e4e6eb; font-size: 17px; font-weight: 700; }
+                Text {
+                    text: "Enter the 6-digit PIN you use for Messenger's secure storage.";
+                    color: #b0b3b8; font-size: 13px; wrap: word-wrap;
+                }
+                pin := LineEdit {
+                    input-type: password;
+                    placeholder-text: "PIN";
+                    enabled: !root.pin-busy;
+                    accepted(t) => { if (t.character-count == 6) { root.restore-pin(t); self.text = ""; } }
+                }
+                Text {
+                    text: root.pin-busy ? "Restoring…" : root.pin-error;
+                    color: root.pin-busy ? #b0b3b8 : #f3425f;
+                    font-size: 12px;
+                    height: 16px;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button {
+                        text: "Cancel";
+                        enabled: !root.pin-busy;
+                        clicked => { pin.text = ""; root.pin-dialog-open = false; }
+                    }
+                    Button {
+                        text: "Restore";
+                        primary: true;
+                        enabled: !root.pin-busy && pin.text.character-count == 6;
+                        clicked => { root.restore-pin(pin.text); pin.text = ""; }
+                    }
+                }
+            }
+        }
+    }
+
+    // Forward picker
+    if root.forward-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.forward-open = false; root.focus-input(); } }
+        Rectangle {
+            width: 380px;
+            height: min(560px, parent.height - 80px);
+            background: #242526;
+            border-radius: 12px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000090;
+            TouchArea { }
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                Text { text: "Forward to"; color: #e4e6eb; font-size: 16px; font-weight: 600; }
+                fwd-search := LineEdit {
+                    placeholder-text: "Search chats";
+                    init => { self.focus(); }
+                    edited(t) => { root.forward-search(t); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        for r in root.forward-rows: Rectangle {
+                            height: 48px;
+                            border-radius: 8px;
+                            background: rta.has-hover ? #ffffff10 : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 10px;
+                                spacing: 10px;
+                                VerticalLayout { alignment: center; Avatar { size: 36px; letter: r.letter; img: r.img; has-img: r.has-img; } }
+                                Text { text: r.title; color: #e4e6eb; font-size: 14px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 20px; height: 20px; border-radius: 10px;
+                                        border-width: 2px;
+                                        border-color: r.selected ? #0a7cff : #8a8d91;
+                                        background: r.selected ? #0a7cff : transparent;
+                                        if r.selected: Text { text: "✓"; color: white; font-size: 12px; }
+                                    }
+                                }
+                            }
+                            rta := TouchArea { mouse-cursor: pointer; clicked => { root.forward-toggle(r.id); } }
+                        }
+                    }
+                }
+                if root.forward-ask-long: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "This video is over 3 minutes. Send it as a link instead?"; color: #e4e6eb; font-size: 13px; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Send link"; primary: true; clicked => { root.forward-long-choice(false); } }
+                        Button { text: "Send video anyway"; clicked => { root.forward-long-choice(true); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.forward-status; color: #b0b3b8; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                    Button { text: "Cancel"; clicked => { root.forward-open = false; root.focus-input(); } }
+                    Button {
+                        text: root.forward-count > 0 ? "Send (" + root.forward-count + ")" : "Send";
+                        primary: true;
+                        enabled: root.forward-count > 0;
+                        clicked => { root.forward-send(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // The message / media menu
+    if root.menu-open: Rectangle {
+        TouchArea {
+            clicked => { root.menu-open = false; }
+            pointer-event(ev) => { if (ev.kind == PointerEventKind.down && ev.button != PointerEventButton.left) { root.menu-open = false; } }
+            scroll-event(ev) => { root.menu-open = false; reject }
+        }
+        menu-keys := FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => {
+                if (event.text == Key.Escape) { root.menu-open = false; return accept; }
+                if (event.text == Key.DownArrow) { root.menu-sel = Math.min(root.menu-items.length - 1, root.menu-sel + 1); return accept; }
+                if (event.text == Key.UpArrow) { root.menu-sel = Math.max(0, root.menu-sel - 1); return accept; }
+                if (event.text == Key.Return && root.menu-sel >= 0) { root.menu-open = false; root.menu-pick(root.menu-items[root.menu-sel].id); return accept; }
+                accept
+            }
+        }
+        property <length> mw: 210px;
+        property <length> mh: root.menu-items.length * 32px + 8px;
+        Rectangle {
+            x: Math.max(8px, Math.min(root.menu-x, root.width - parent.mw - 8px));
+            y: root.menu-y + parent.mh > root.height - 8px ? Math.max(8px, root.menu-y - parent.mh) : root.menu-y;
+            width: parent.mw;
+            height: parent.mh;
+            background: #2d2e2f;
+            border-radius: 10px;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000080;
+            TouchArea { }
+            VerticalLayout {
+                padding: 4px;
+                for it[i] in root.menu-items: Rectangle {
+                    height: 32px;
+                    border-radius: 6px;
+                    background: (mta.has-hover || root.menu-sel == i) ? #ffffff14 : transparent;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; ComposerIcon { kind: it.icon; size: 26px; tint: #e4e6eb; } }
+                        Text { text: it.label; color: #e4e6eb; font-size: 13px; vertical-alignment: center; }
+                    }
+                    mta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { if (self.has-hover) { root.menu-sel = i; } }
+                        clicked => { root.menu-open = false; root.menu-pick(it.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Settings
+    if root.settings-open: Rectangle {
+        background: #000000a0;
+        TouchArea { clicked => { root.settings-open = false; } }
+        Rectangle {
+            width: 380px;
+            height: sv.preferred-height;
+            background: #242526;
+            border-radius: 12px;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #00000090;
+            TouchArea { }
+            sv := VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Settings"; color: #e4e6eb; font-size: 17px; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                    ComposerIcon { kind: "close"; size: 30px; tint: #e4e6eb; tip: "Close"; clicked => { root.settings-open = false; } }
+                }
+                Text { text: "Chat heads"; color: #e4e6eb; font-size: 14px; font-weight: 600; }
+                for opt[i] in ["Off", "New messages and pinned chats", "Pinned chats only"]: Rectangle {
+                    height: 30px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 18px; height: 18px; border-radius: 9px;
+                                border-width: 2px;
+                                border-color: root.heads-mode == i ? #0a7cff : #8a8d91;
+                                if root.heads-mode == i: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: #0a7cff; }
+                            }
+                        }
+                        Text { text: opt; color: #e4e6eb; font-size: 13px; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.heads-settings(i, root.heads-hide-front); } }
+                }
+                Rectangle {
+                    height: 30px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 18px; height: 18px; border-radius: 4px;
+                                border-width: 2px;
+                                border-color: root.heads-hide-front ? #0a7cff : #8a8d91;
+                                background: root.heads-hide-front ? #0a7cff : transparent;
+                                if root.heads-hide-front: Path { width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24; commands: "M 4 12 L 10 18 L 20 6"; stroke: white; stroke-width: 3.5px; fill: transparent; }
+                            }
+                        }
+                        Text { text: "Hide heads while Chatbox's window is in front"; color: #e4e6eb; font-size: 13px; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.heads-settings(root.heads-mode, !root.heads-hide-front); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Show chat heads"; clicked => { root.heads-recover(false); } }
+                    Button { text: "Reset head position"; clicked => { root.heads-recover(true); } }
+                }
+                Text { text: "Tip: right-click a chat, or use the head button in the top bar, to pop it out as a head."; color: #8a8d91; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+    }
+}
+
+// ───────────────────────── Chat heads ─────────────────────────
+
+export struct ChatHead {
+    chat: ChatItem,
+    count: int,      // unread messages
+    active: bool,    // its mini chat is open
+    peek-name: string,
+    peek-text: string,
+}
+
+// A shared-style menu panel (same look as the main window's menu).
+component MenuPanel inherits Rectangle {
+    in property <[MenuEntry]> items;
+    in-out property <int> sel: -1;
+    callback pick(string);
+    width: 210px;
+    height: items.length * 32px + 8px;
+    background: #2d2e2f;
+    border-radius: 10px;
+    drop-shadow-blur: 8px;
+    drop-shadow-color: #00000080;
+    TouchArea { }
+    VerticalLayout {
+        padding: 4px;
+        for it[i] in root.items: Rectangle {
+            height: 32px;
+            border-radius: 6px;
+            background: (mta.has-hover || root.sel == i) ? #ffffff14 : transparent;
+            HorizontalLayout {
+                padding-left: 6px;
+                spacing: 6px;
+                VerticalLayout { alignment: center; ComposerIcon { kind: it.icon; size: 26px; tint: #e4e6eb; } }
+                Text { text: it.label; color: it.id == "close-all" || it.id == "close" ? #ff6b6b : #e4e6eb; font-size: 13px; vertical-alignment: center; }
+            }
+            mta := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { if (self.has-hover) { root.sel = i; } }
+                clicked => { root.pick(it.id); }
+            }
+        }
+    }
+}
+
+// One round head: picture, unread badge, ring when its mini chat is open. Click, right-click, drag.
+component HeadBubble inherits Rectangle {
+    in property <ChatHead> head;
+    in property <length> size: 60px;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked();
+    callback context(length, length);
+    callback drag-by(length, length);
+    callback drag-end();
+    property <bool> pressed;
+    property <bool> dragging;
+    property <length> px;
+    property <length> py;
+    property <float> appear: 0.2;
+    init => { self.appear = 1; }
+    animate appear { duration: 520ms; easing: ease-out-bounce; }
+    width: size;
+    height: size;
+    Rectangle {
+        transform-scale: root.appear;
+        if root.head.active: Rectangle { width: root.size + 6px; height: root.size + 6px; border-radius: (root.size + 6px) / 2; background: #0a7cff; }
+        Rectangle { width: root.size; height: root.size; border-radius: root.size / 2; drop-shadow-blur: 6px; drop-shadow-color: #00000070; background: #242526; }
+        if !root.head.chat.composite: Avatar { size: root.size; letter: root.head.chat.letter; img: root.head.chat.avatar; has-img: root.head.chat.has-avatar; }
+        if root.head.chat.composite: GroupAvatar { size: root.size; a-img: root.head.chat.a-img; a-has: root.head.chat.a-has; b-img: root.head.chat.b-img; b-has: root.head.chat.b-has; ring: #242526; }
+        if root.head.count > 0: Rectangle {
+            x: root.size - self.width + 2px; y: -2px;
+            height: 20px;
+            width: max(20px, cnt.preferred-width + 10px);
+            border-radius: 10px;
+            background: #e41e3f;
+            border-width: 2px;
+            border-color: #18191a;
+            cnt := Text { text: root.head.count > 99 ? "99+" : root.head.count; color: white; font-size: 11px; font-weight: 700; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) {
+                root.context(self.mouse-x, self.mouse-y);
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                root.pressed = true; root.dragging = false; root.px = self.mouse-x; root.py = self.mouse-y;
+            } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                if (root.dragging) { root.drag-end(); } else if (root.pressed) { root.clicked(); }
+                root.pressed = false; root.dragging = false;
+            }
+        }
+        moved => {
+            if (root.pressed) {
+                if (!root.dragging && (abs(self.mouse-x - root.px) > 4px || abs(self.mouse-y - root.py) > 4px)) { root.dragging = true; }
+                if (root.dragging) { root.drag-by(self.mouse-x - root.px, self.mouse-y - root.py); }
+            }
+        }
+    }
+}
+
+export component HeadsWindow inherits Window {
+    title: "Chatbox chat heads";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    in property <[ChatHead]> heads;
+    in property <int> more;            // heads beyond the 4 shown (+N)
+    in property <bool> right-side: true;
+    in property <length> heads-w: 76px;
+    in property <int> peek-index: -1;  // head showing its peek bubble (new message)
+    in-out property <int> hover-index: -1;
+    in property <bool> menu-open;
+    in property <[MenuEntry]> menu-items;
+    in property <int> menu-head: 0;
+    callback head-clicked(string);
+    callback head-context(string);
+    callback more-clicked();
+    callback drag-by(length, length);
+    callback drag-end(string);
+    callback hover-changed(int);       // wider window while a peek shows
+    callback menu-pick(string);
+    callback menu-close();
+    property <length> hx: root.right-side ? root.width - root.heads-w + 8px : 8px;
+    for h[i] in root.heads: HeadBubble {
+        x: root.hx;
+        y: 10px + i * 70px;
+        head: h;
+        clicked => { root.head-clicked(h.chat.id); }
+        context(x, y) => { root.head-context(h.chat.id); }
+        drag-by(dx, dy) => { root.drag-by(dx, dy); }
+        drag-end => { root.drag-end(h.chat.id); }
+        changed hovered => { root.hover-index = self.hovered ? i : (root.hover-index == i ? -1 : root.hover-index); root.hover-changed(root.hover-index); }
+    }
+    if root.more > 0: Rectangle {
+        x: root.hx + 8px;
+        y: 10px + root.heads.length * 70px;
+        width: 44px; height: 44px; border-radius: 22px;
+        background: mta.has-hover ? #4a4b4d : #3a3b3c;
+        drop-shadow-blur: 6px; drop-shadow-color: #00000070;
+        Text { text: "+" + root.more; color: #e4e6eb; font-size: 14px; font-weight: 600; }
+        mta := TouchArea { mouse-cursor: pointer; clicked => { root.more-clicked(); } }
+    }
+    if root.menu-open: Rectangle {
+        TouchArea { clicked => { root.menu-close(); } }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(event) => { if (event.text == Key.Escape) { root.menu-close(); return accept; } reject }
+        }
+        MenuPanel {
+            items: root.menu-items;
+            x: root.right-side ? root.hx - self.width - 8px : root.hx + 70px;
+            y: min(10px + root.menu-head * 70px, root.height - self.height - 4px);
+            pick(id) => { root.menu-pick(id); }
+        }
+    }
+}
+
+
+// Sender and first line of a new message, beside a head (its own window: hovering a head never
+// resizes the head window).
+export component PeekWindow inherits Window {
+    title: "Chatbox peek";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 252px;
+    height: 56px;
+    in property <string> name;
+    in property <string> text;
+    in property <bool> right-side: true; // heads are on the right: bubble hugs its right edge
+    Rectangle {
+        x: root.right-side ? root.width - self.width - 2px : 2px;
+        y: 4px;
+        width: min(248px, max(pn.preferred-width, pt.preferred-width) + 24px);
+        height: 48px;
+        border-radius: 14px;
+        background: #f0f2f5;
+        VerticalLayout {
+            padding-left: 12px; padding-right: 12px; padding-top: 6px; padding-bottom: 6px;
+            pn := Text { text: root.name; color: #050505; font-size: 12px; font-weight: 700; overflow: elide; }
+            pt := Text { text: root.text; color: #303030; font-size: 12px; overflow: elide; }
+        }
+    }
+}
+
+
+// "Chat heads closed — Undo" after dropping the stack on the × target.
+export component UndoWindow inherits Window {
+    title: "Chatbox undo";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 300px;
+    height: 52px;
+    in property <string> text: "Chat heads closed";
+    callback undo();
+    Rectangle {
+        width: 292px; height: 44px; border-radius: 22px;
+        background: #303031;
+        border-width: 1px; border-color: #4a4b4d;
+        HorizontalLayout {
+            padding-left: 18px; padding-right: 8px;
+            spacing: 8px;
+            Text { text: root.text; color: #e4e6eb; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+            Rectangle {
+                width: 70px; height: 32px; y: 6px; border-radius: 16px;
+                background: uta.has-hover ? #1877f2 : #0a7cff;
+                Text { text: "Undo"; color: white; font-size: 13px; font-weight: 600; }
+                uta := TouchArea { mouse-cursor: pointer; clicked => { root.undo(); } }
+            }
+        }
+    }
+}
+
+// Red × target at the bottom of the screen while a head is dragged.
+export component DismissWindow inherits Window {
+    title: "Chatbox dismiss";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 84px;
+    height: 84px;
+    in property <bool> hot;
+    Rectangle {
+        width: root.hot ? 76px : 64px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.hot ? #ff3b30 : #e41e3fd0;
+        animate width { duration: 120ms; }
+        Path {
+            width: 22px; height: 22px; viewbox-width: 24; viewbox-height: 24;
+            commands: "M 5 5 L 19 19 M 19 5 L 5 19";
+            stroke: white; stroke-width: 3px; fill: transparent;
+        }
+    }
+}
+
+// Compact chat beside a head: the same bubbles and composer as the main window.
+export component MiniChatWindow inherits Window {
+    title: "Chatbox mini chat";
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    width: 360px;
+    height: 500px;
+    in property <ChatItem> chat;
+    in property <[MsgItem]> messages;
+    in-out property <string> draft;
+    in property <bool> menu-open;
+    in property <[MenuEntry]> menu-items;
+    in property <length> menu-x;
+    in property <length> menu-y;
+    callback open-in-courier();
+    callback fold();
+    callback send(string);
+    callback react(string, string, string);
+    callback reply-to(string, string);
+    callback media-activated(string, string, string);
+    callback open-menu(string, string, length, length); // message id, key, x, y
+    callback menu-pick(string);
+    callback menu-close();
+    callback emoji();
+    in property <[StagedItem]> staged;
+    in-out property <bool> emoji-open;
+    in property <[string]> emojis;
+    callback attach();
+    in property <bool> replying;
+    in property <string> reply-name;
+    in property <string> reply-text;
+    callback cancel-reply();
+    callback remove-staged(int);
+    public function scroll-to-bottom() {
+        mlist.content-y = min(0px, mlist.visible-height - mlist.content-height);
+    }
+    public function focus-input() { minput.focus(); }
+    FocusScope {
+        key-pressed(event) => { if (event.text == Key.Escape) { root.fold(); return accept; } reject }
+    }
+    Rectangle {
+        border-radius: 18px;
+        background: #242526;
+        border-width: 1px;
+        border-color: #3a3b3c;
+        clip: true;
+        VerticalLayout {
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                height: 56px;
+                if !root.chat.composite: Avatar { size: 36px; letter: root.chat.letter; img: root.chat.avatar; has-img: root.chat.has-avatar; }
+                if root.chat.composite: GroupAvatar { size: 36px; a-img: root.chat.a-img; a-has: root.chat.a-has; b-img: root.chat.b-img; b-has: root.chat.b-has; ring: #242526; }
+                Text { text: root.chat.title; color: #e4e6eb; font-size: 15px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                ComposerIcon { kind: "external"; size: 32px; tint: #e4e6eb; tip: "Open in Chatbox"; clicked => { root.open-in-courier(); } }
+                ComposerIcon { kind: "down"; size: 32px; tint: #e4e6eb; tip: "Fold back (Esc)"; clicked => { root.fold(); } }
+            }
+            Rectangle { height: 1px; background: #3a3b3c; }
+            mlist := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width - 10px;
+                content-height: mcol.preferred-height;
+                mcol := VerticalLayout {
+                    width: mlist.width - 10px;
+                    padding-top: 6px; padding-bottom: 6px;
+                    for m in root.messages: Bubble {
+                        msg: m;
+                        max-bubble: max(150px, (mlist.width - 10px) - (m.avatar-space ? 176px : 140px));
+                        activate => { root.media-activated(m.kind, m.key, m.url); }
+                        link(l) => { root.media-activated("link", "", l); }
+                        react(e) => { root.react(m.msg-id, m.sender-id, e); }
+                        reply => { root.reply-to(m.msg-id, m.sender-id); }
+                        menu-at(x, y) => { root.open-menu(m.msg-id, m.key, x, y); }
+                    }
+                }
+            }
+            if root.emoji-open: Rectangle {
+                height: 132px;
+                background: #2d2e2f;
+                VerticalLayout {
+                    padding: 6px;
+                    for row[r] in [0, 1, 2, 3]: HorizontalLayout {
+                        spacing: 2px;
+                        for k in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]: Rectangle {
+                            width: 32px; height: 30px; border-radius: 6px;
+                            property <int> idx: r * 10 + k;
+                            background: eta.has-hover ? #ffffff14 : transparent;
+                            if idx < root.emojis.length: Text { text: root.emojis[idx]; font-size: 20px; font-family: "Apple Color Emoji"; }
+                            eta := TouchArea { mouse-cursor: pointer; clicked => { if (idx < root.emojis.length) { root.draft = root.draft + root.emojis[idx]; root.emoji-open = false; minput.focus(); } } }
+                        }
+                    }
+                }
+            }
+            if root.replying: Rectangle {
+                height: 44px;
+                background: #2d2e2f;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 6px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: root.reply-name; color: #e4e6eb; font-size: 12px; font-weight: 600; overflow: elide; }
+                        Text { text: root.reply-text; color: #b0b3b8; font-size: 12px; overflow: elide; }
+                    }
+                    VerticalLayout { alignment: center; ComposerIcon { kind: "close"; size: 28px; tint: #b0b3b8; tip: "Cancel reply"; clicked => { root.cancel-reply(); } } }
+                }
+            }
+            if root.staged.length > 0: HorizontalLayout {
+                padding-left: 8px; padding-right: 8px; padding-top: 6px;
+                spacing: 6px;
+                alignment: start;
+                height: 62px;
+                for it[i] in root.staged: Rectangle {
+                    width: 56px; height: 56px; border-radius: 8px;
+                    background: #3a3b3c;
+                    clip: true;
+                    if it.has-img: Image { width: 56px; height: 56px; source: it.img; image-fit: cover; }
+                    if !it.has-img: Text { text: it.name; color: #e4e6eb; font-size: 9px; wrap: word-wrap; width: 50px; horizontal-alignment: center; }
+                    if it.status != "": Rectangle { y: parent.height - 16px; height: 16px; background: #000000b0; Text { text: it.status; color: white; font-size: 9px; overflow: elide; } }
+                    Rectangle {
+                        x: parent.width - 18px; y: 2px; width: 16px; height: 16px; border-radius: 8px; background: #000000a0;
+                        Path { width: 8px; height: 8px; viewbox-width: 24; viewbox-height: 24; commands: "M 4 4 L 20 20 M 20 4 L 4 20"; stroke: white; stroke-width: 4px; fill: transparent; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.remove-staged(i); } }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 6px;
+                vertical-stretch: 0;
+                height: self.preferred-height;
+                VerticalLayout { alignment: end; ComposerIcon { kind: "attach"; size: 34px; tip: "Attach"; clicked => { root.attach(); } } }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: #3a3b3c;
+                    border-radius: 17px;
+                    min-height: 34px;
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 2px;
+                        VerticalLayout {
+                            alignment: center;
+                            padding-top: 7px; padding-bottom: 7px;
+                            Rectangle {
+                                height: min(minput.preferred-height, 5 * 18px);
+                                minput := TextInput {
+                                    width: parent.width;
+                                single-line: false;
+                                wrap: word-wrap;
+                                font-size: 14px;
+                                color: #e4e6eb;
+                                text <=> root.draft;
+                                key-pressed(event) => {
+                                    if (event.text == Key.Return && !event.modifiers.shift) { if (root.draft != "" || root.staged.length > 0) { root.send(root.draft); } return accept; }
+                                    if (event.text == Key.Escape) { root.fold(); return accept; }
+                                    reject
+                                }
+                            }
+                                if root.draft == "": Text { x: 0; y: 0; text: "Aa"; color: #8a8d91; font-size: 14px; }
+                            }
+                        }
+                        VerticalLayout { alignment: end; ComposerIcon { kind: "smile"; size: 30px; active: root.emoji-open; clicked => { root.emoji-open = !root.emoji-open; root.emoji(); } } }
+                    }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    if root.draft != "" || root.staged.length > 0: ComposerIcon { kind: "send"; size: 34px; clicked => { root.send(root.draft); } }
+                    if root.draft == "" && root.staged.length == 0: ComposerIcon { kind: "like"; size: 34px; clicked => { root.send("👍"); } }
+                }
+            }
+        }
+    }
+    if root.menu-open: Rectangle {
+        TouchArea { clicked => { root.menu-close(); } scroll-event(ev) => { root.menu-close(); reject } }
+        MenuPanel {
+            items: root.menu-items;
+            x: max(8px, min(root.menu-x, root.width - self.width - 8px));
+            y: root.menu-y + self.height > root.height - 8px ? max(8px, root.menu-y - self.height) : root.menu-y;
+            pick(id) => { root.menu-pick(id); }
+        }
+    }
+}

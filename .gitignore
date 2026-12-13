@@ -1,0 +1,24 @@
+# Build outputs
+/app/target/
+/dist/
+*.app
+*.dmg
+*.AppImage
+*.zip
+*.tar.gz
+
+# Never commit personal data or local state
+cookies.json
+*.db
+*.db-shm
+*.db-wal
+core.log
+history-device.json
+heads.json
+pins.json
+recent-emoji.json
+.chatbox/
+.courier-native/
+.backup-*/
+*.tgz.b64
+.DS_Store

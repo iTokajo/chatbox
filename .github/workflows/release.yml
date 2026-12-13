@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: core/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Dependencies
+        run: brew install ffmpeg pkg-config dylibbundler
+      - name: Build
+        working-directory: app
+        run: cargo build --release
+      - name: Bundle Chatbox.app
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"; [ "$VERSION" = "$GITHUB_REF_NAME" ] && VERSION=0.0.0
+          APP=dist/Chatbox.app
+          mkdir -p $APP/Contents/MacOS $APP/Contents/Resources $APP/Contents/Frameworks
+          cp app/target/release/chatbox $APP/Contents/MacOS/chatbox
+          sed "s/VERSION/$VERSION/g" packaging/Info.plist > $APP/Contents/Info.plist
+          mkdir -p Chatbox.iconset
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon.png --out Chatbox.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) assets/icon.png --out Chatbox.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns Chatbox.iconset -o $APP/Contents/Resources/Chatbox.icns
+          dylibbundler -od -b -x $APP/Contents/MacOS/chatbox -d $APP/Contents/Frameworks -p @executable_path/../Frameworks/
+          codesign --force --deep -s - $APP
+          cd dist && ditto -c -k --keepParent Chatbox.app Chatbox-macos-arm64.zip
+      - name: Smoke test
+        run: |
+          dist/Chatbox.app/Contents/MacOS/chatbox --demo --no-cache & PID=$!
+          sleep 8; kill -0 $PID && kill $PID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/Chatbox-macos-arm64.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: core/go.sum
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
+            libavdevice-dev libswscale-dev libswresample-dev libasound2-dev libfontconfig1-dev libxkbcommon-dev \
+            libdbus-1-dev libxcb1-dev libx11-dev libwayland-dev libfuse2 file
+      - name: Build
+        working-directory: app
+        run: cargo build --release
+      - name: AppImage
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          mkdir -p dist
+          cp assets/icon.png chatbox.png
+          ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir \
+            -e app/target/release/chatbox -d packaging/chatbox.desktop -i chatbox.png --output appimage
+          mv Chatbox*.AppImage dist/Chatbox-linux-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/Chatbox-linux-x86_64.AppImage
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          path-type: inherit
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-go
+            mingw-w64-x86_64-ffmpeg
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-clang
+            zip
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Build
+        working-directory: app
+        run: cargo build --release --target x86_64-pc-windows-gnu
+      - name: Package
+        run: |
+          mkdir -p dist/Chatbox
+          cp app/target/x86_64-pc-windows-gnu/release/chatbox.exe dist/Chatbox/
+          # The MinGW DLLs the app needs (ffmpeg and its dependencies)
+          ldd dist/Chatbox/chatbox.exe | grep -i '/mingw64/' | awk '{print $3}' | sort -u | xargs -I{} cp {} dist/Chatbox/
+          for i in 1 2 3; do
+            for d in dist/Chatbox/*.dll; do ldd "$d" | grep -i '/mingw64/' | awk '{print $3}'; done | sort -u | xargs -r -I{} cp -n {} dist/Chatbox/
+          done
+          cd dist && zip -r Chatbox-windows-x86_64.zip Chatbox
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Chatbox-windows-x86_64.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/*/* \
+            --title "Chatbox $GITHUB_REF_NAME" --notes-file packaging/RELEASE_NOTES.md

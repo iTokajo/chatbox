@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Chatbox
+Comment=Unofficial desktop client for Facebook Messenger
+Exec=chatbox
+Icon=chatbox
+Categories=Network;InstantMessaging;
+Terminal=false
