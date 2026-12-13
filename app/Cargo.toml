@@ -32,3 +32,7 @@ slint-build = "1.19"
 [profile.release]
 strip = true
 lto = "thin"
+
+# ffmpeg-sys-next with one fix for Windows (MinGW) builds; see third_party/ffmpeg-sys-next/build.rs.
+[patch.crates-io]
+ffmpeg-sys-next = { path = "../third_party/ffmpeg-sys-next" }
