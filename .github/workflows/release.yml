@@ -112,6 +112,9 @@ jobs:
           export FFMPEG_DIR="$(cygpath -w /mingw64)"
           # Use MinGW's gcc everywhere (never MSVC's cl.exe with MinGW headers)
           export CC=gcc CXX=g++ AR=ar CC_x86_64_pc_windows_gnu=gcc CXX_x86_64_pc_windows_gnu=g++
+          # bindgen (libclang) must parse the MinGW headers for the MinGW target
+          export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-windows-gnu"
           rustup default stable-x86_64-pc-windows-gnu
           cargo build --release --target x86_64-pc-windows-gnu
       - name: Package
