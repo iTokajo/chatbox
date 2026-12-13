@@ -121,14 +121,24 @@ jobs:
           cargo build --release --target x86_64-pc-windows-gnu
       - name: Package
         run: |
+          set +e
           mkdir -p dist/Chatbox
           cp app/target/x86_64-pc-windows-gnu/release/chatbox.exe dist/Chatbox/
-          # The MinGW DLLs the app needs (ffmpeg and its dependencies)
-          ldd dist/Chatbox/chatbox.exe | grep -i '/mingw64/' | awk '{print $3}' | sort -u | xargs -I{} cp {} dist/Chatbox/
-          for i in 1 2 3; do
-            for d in dist/Chatbox/*.dll; do ldd "$d" | grep -i '/mingw64/' | awk '{print $3}'; done | sort -u | xargs -r -I{} cp -n {} dist/Chatbox/
+          # Copy the MinGW DLLs the app needs (ffmpeg and its dependencies), repeating until
+          # no new ones appear.
+          for round in 1 2 3 4 5 6; do
+            before=$(ls dist/Chatbox | wc -l)
+            for f in dist/Chatbox/*.exe dist/Chatbox/*.dll; do
+              [ -e "$f" ] || continue
+              ldd "$f" 2>/dev/null | awk '{print $3}' | grep -i '^/mingw64/' | while read -r dll; do
+                [ -e "dist/Chatbox/$(basename "$dll")" ] || cp "$dll" dist/Chatbox/
+              done
+            done
+            after=$(ls dist/Chatbox | wc -l)
+            [ "$before" = "$after" ] && break
           done
-          cd dist && zip -r Chatbox-windows-x86_64.zip Chatbox
+          ls dist/Chatbox
+          cd dist && zip -qr Chatbox-windows-x86_64.zip Chatbox
       - uses: actions/upload-artifact@v4
         with:
           name: windows
