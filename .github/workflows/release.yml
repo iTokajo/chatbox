@@ -13,7 +13,7 @@ env:
 
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -65,7 +65,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libavdevice-dev libswscale-dev libswresample-dev libasound2-dev libfontconfig1-dev libxkbcommon-dev \
-            libdbus-1-dev libxcb1-dev libx11-dev libwayland-dev libfuse2 file
+            libdbus-1-dev libxcb1-dev libx11-dev libwayland-dev libfuse2 file imagemagick
       - name: Build
         working-directory: app
         run: cargo build --release
@@ -74,7 +74,7 @@ jobs:
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
           mkdir -p dist
-          cp assets/icon.png chatbox.png
+          convert -resize 512x512 assets/icon.png chatbox.png 2>/dev/null || python3 -c "from PIL import Image; Image.open('assets/icon.png').resize((512,512)).save('chatbox.png')"
           ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir \
             -e app/target/release/chatbox -d packaging/chatbox.desktop -i chatbox.png --output appimage
           mv Chatbox*.AppImage dist/Chatbox-linux-x86_64.AppImage
@@ -106,7 +106,10 @@ jobs:
           targets: x86_64-pc-windows-gnu
       - name: Build
         working-directory: app
-        run: cargo build --release --target x86_64-pc-windows-gnu
+        run: |
+          # ffmpeg-sys looks for FFmpeg via FFMPEG_DIR on Windows
+          export FFMPEG_DIR="$(cygpath -w /mingw64)"
+          cargo build --release --target x86_64-pc-windows-gnu
       - name: Package
         run: |
           mkdir -p dist/Chatbox
