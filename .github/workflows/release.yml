@@ -101,14 +101,18 @@ jobs:
             mingw-w64-x86_64-pkgconf
             mingw-w64-x86_64-clang
             zip
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: stable-x86_64-pc-windows-gnu
           targets: x86_64-pc-windows-gnu
       - name: Build
         working-directory: app
         run: |
           # ffmpeg-sys looks for FFmpeg via FFMPEG_DIR on Windows
           export FFMPEG_DIR="$(cygpath -w /mingw64)"
+          # Use MinGW's gcc everywhere (never MSVC's cl.exe with MinGW headers)
+          export CC=gcc CXX=g++ AR=ar CC_x86_64_pc_windows_gnu=gcc CXX_x86_64_pc_windows_gnu=g++
+          rustup default stable-x86_64-pc-windows-gnu
           cargo build --release --target x86_64-pc-windows-gnu
       - name: Package
         run: |
