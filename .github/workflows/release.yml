@@ -114,7 +114,9 @@ jobs:
           export CC=gcc CXX=g++ AR=ar CC_x86_64_pc_windows_gnu=gcc CXX_x86_64_pc_windows_gnu=g++
           # bindgen (libclang) must parse the MinGW headers for the MinGW target
           export LIBCLANG_PATH="$(cygpath -w /mingw64/bin)"
-          export BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-windows-gnu"
+          # (-D__SCE__ makes clang's immintrin.h skip optional parts such as AMX tiles, whose
+          # packed+aligned struct Rust can't represent; ffmpeg's headers don't need them)
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=x86_64-w64-windows-gnu -D__SCE__"
           rustup default stable-x86_64-pc-windows-gnu
           cargo build --release --target x86_64-pc-windows-gnu
       - name: Package
