@@ -1,16 +1,13 @@
-First release of Chatbox, an unofficial native desktop client for Facebook Messenger.
+Bug-fix release.
+
+**Fixed**
+- **Crash and closing bubble while typing in a chat head:** when a message arrived while you were typing in a chat head's mini chat, the bubble could close itself (losing your draft) and Chatbox could crash. The bubble now stays open, keeps your draft, and the new message just appears.
+- **Heads never steal focus:** chat heads, the peek bubble, the × target and the undo toast no longer take keyboard focus or pull Chatbox's main window to the front. That also fixes the main window repeatedly jumping on top and ignoring clicks.
+- **Crash log and safe start:** if Chatbox ever crashes, the reason is written to `crash.log` in its data folder, and the next start keeps chat heads hidden (Settings → Show chat heads brings them back).
 
 **Downloads**
 - macOS (Apple Silicon): `Chatbox-macos-arm64.zip`
 - Linux (x86_64): `Chatbox-linux-x86_64.AppImage`
 - Windows (x86_64): `Chatbox-windows-x86_64.zip`
 
-See the README for signing in (session cookies) and first-run steps.
-
-**Known limits**
-- The builds are unsigned. macOS needs right-click → Open (or `xattr -d com.apple.quarantine`), and Windows SmartScreen shows a warning.
-- It was developed and used on macOS. The Windows and Linux builds are much less tested.
-- Chat heads are off on Wayland.
-- Pinned chats are local to Chatbox and don't sync with Facebook.
-- yt-dlp and deno are downloaded on first use of a video link, not bundled.
-- Unofficial: not affiliated with Meta. Use your own account at your own risk.
+**Known limits** (unchanged): the builds are unsigned (on macOS, right-click → Open the first time), Windows and Linux are much less tested, chat heads are off on Wayland, pinned chats don't sync with Facebook, and yt-dlp and deno are downloaded on first use. Unofficial: not affiliated with Meta.
