@@ -71,6 +71,7 @@ struct Heads {
     mini_menu: Option<(String, String)>,
     mini_last: Option<String>,
     mini_had_focus: bool,
+    mini_focused: bool,
     reply: Option<(String, String)>,
     /// Current stack window width (set by us; the window's own size lags behind on macOS).
     width: f32,
@@ -117,7 +118,9 @@ pub fn set_prefs(p: Prefs, st: &State) {
 pub fn init(ui: &AppWindow, state: Arc<Mutex<State>>, data_dir: PathBuf) {
     let _ = std::fs::create_dir_all(&data_dir);
     let path = data_dir.join("heads.json");
-    let saved: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut saved: Saved = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // Never trust saved geometry blindly: drop anything off the charts (it's re-clamped on show).
+    saved.positions.retain(|_, (_, y)| y.is_finite() && *y >= 0.0 && *y < 20000.0);
     H.with(|h| {
         let mut h = h.borrow_mut();
         h.path = path;
@@ -144,7 +147,7 @@ pub fn init(ui: &AppWindow, state: Arc<Mutex<State>>, data_dir: PathBuf) {
                 let mut h = h.borrow_mut();
                 h.undo_until = None;
                 if let Some(u) = &h.undo_win {
-                    let _ = u.hide();
+                    crate::winops::panel("undo", u, false);
                 }
             });
         }
@@ -201,6 +204,10 @@ pub fn on_new_messages(tids: &[String], st: &State) {
             if h.muted.get(tid).map_or(false, |until| *until > Instant::now()) {
                 continue;
             }
+            // The chat you're typing in: just show the message there (no reorder, no peek).
+            if h.open.as_deref() == Some(tid.as_str()) {
+                continue;
+            }
             let pos = h.list.iter().position(|x| x.tid == *tid);
             let head = match pos {
                 Some(i) => h.list.remove(i),
@@ -232,7 +239,20 @@ pub fn has_head(tid: &str) -> bool {
     H.with(|h| h.borrow().list.iter().any(|x| x.tid == tid))
 }
 
+thread_local! {
+    /// The previous run crashed: keep heads hidden for this session (Settings → Show chat heads
+    /// brings them back).
+    static SAFE_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn set_safe_mode(on: bool) {
+    SAFE_MODE.with(|s| s.set(on));
+}
+
 fn visible_now() -> bool {
+    if SAFE_MODE.with(|s| s.get()) {
+        return false;
+    }
     H.with(|h| {
         let h = h.borrow();
         h.prefs.mode != 0 && !(h.prefs.hide_in_front && h.main_focused && !h.dragging) && !h.list.is_empty()
@@ -298,16 +318,20 @@ pub fn sync(st: &State) {
         save();
     }
     if !visible_now() {
-        H.with(|h| {
+        let (w, p) = H.with(|h| {
             let h = h.borrow();
-            if let Some(w) = &h.win {
-                let _ = w.hide();
-            }
-            if let Some(p) = &h.peek_win {
-                let _ = p.hide();
-            }
+            (h.win.as_ref().map(|w| w.clone_strong()), h.peek_win.as_ref().map(|p| p.clone_strong()))
         });
+        if let Some(w) = w {
+            crate::winops::panel("heads", &w, false);
+        }
+        if let Some(p) = p {
+            crate::winops::panel("peek", &p, false);
+        }
         if H.with(|h| h.borrow().open.is_some()) && H.with(|h| h.borrow().main_focused) {
+            if std::env::var_os("COURIER_HEADS_DEBUG").is_some() {
+                eprintln!("heads: mini folded because the main window is in front");
+            }
             fold();
         }
         return;
@@ -355,11 +379,9 @@ pub fn sync(st: &State) {
     });
     H.with(|h| h.borrow_mut().width = width);
     place_heads(width, height);
-    H.with(|h| {
-        if let Some(w) = &h.borrow().win {
-            let _ = w.show();
-        }
-    });
+    if let Some(w) = H.with(|h| h.borrow().win.as_ref().map(|w| w.clone_strong())) {
+        crate::winops::panel("heads", &w, true);
+    }
     update_peek();
     if let Some(tid) = open {
         update_mini(st, &tid);
@@ -475,13 +497,7 @@ fn ensure_window() {
     w.on_drag_by(|dx, dy| drag_by(dx, dy));
     w.on_drag_end(|tid| drag_end(tid.as_str()));
     H.with(|h| h.borrow_mut().win = Some(w));
-    let _ = H.with(|h| h.borrow().win.as_ref().map(|w| w.show()));
     MAKING_PANEL.with(|m| m.set(false));
-    H.with(|h| {
-        if let Some(w) = &h.borrow().win {
-            make_floating(w.window());
-        }
-    });
 }
 
 /// macOS: show on every Space and over full-screen apps.
@@ -628,11 +644,16 @@ pub fn open_in_courier(tid: &str) {
             crate::refresh(&ui, &st, true);
         }
         // Show the same window again (never re-create it).
-        use slint::winit_030::WinitWindowAccessor;
-        ui.window().with_winit_window(|w| {
-            w.set_visible(true);
-            w.set_minimized(false);
-            w.focus_window();
+        let weak = ui.as_weak();
+        crate::winops::defer(move || {
+            use slint::winit_030::WinitWindowAccessor;
+            if let Some(ui) = weak.upgrade() {
+                ui.window().with_winit_window(|w| {
+                    w.set_visible(true);
+                    w.set_minimized(false);
+                    w.focus_window();
+                });
+            }
         });
     }
 }
@@ -728,15 +749,14 @@ fn show_dismiss(on: bool) {
             if let Some(d) = &h.borrow().dismiss {
                 d.set_hot(false);
                 d.window().set_position(LogicalPosition::new(x, y));
-                let _ = d.show();
-                make_floating(d.window());
+                crate::winops::panel("dismiss", d, true);
             }
         });
         MAKING_PANEL.with(|m| m.set(false));
     } else {
         H.with(|h| {
             if let Some(d) = &h.borrow().dismiss {
-                let _ = d.hide();
+                crate::winops::panel("dismiss", d, false);
             }
         });
     }
@@ -971,8 +991,12 @@ fn ensure_mini() {
             if let WindowEvent::Focused(true) = ev {
                 H.with(|h| h.borrow_mut().mini_had_focus = true);
             }
+            if let WindowEvent::Focused(f) = ev {
+                H.with(|h| h.borrow_mut().mini_focused = *f);
+            }
             if let WindowEvent::Focused(false) = ev {
-                // Only a real click elsewhere (it had focus first), not the focus-less first show.
+                // Fold only after a real click elsewhere: into another app, or into Chatbox's main
+                // window. Never because a head, a peek or a new message appeared.
                 let open = H.with(|h| {
                     let mut h = h.borrow_mut();
                     let fold = h.open.is_some() && h.mini_had_focus;
@@ -980,8 +1004,18 @@ fn ensure_mini() {
                     fold
                 });
                 if open {
-                    slint::Timer::single_shot(Duration::from_millis(120), || {
-                        // Not if the click went to the head stack itself (it toggles).
+                    slint::Timer::single_shot(Duration::from_millis(150), || {
+                        let (refocused, main) = H.with(|h| {
+                            let h = h.borrow();
+                            (h.mini_focused, h.main_focused)
+                        });
+                        let active = crate::winops::app_active();
+                        if refocused || !(main || !active) {
+                            return;
+                        }
+                        if std::env::var_os("COURIER_HEADS_DEBUG").is_some() {
+                            eprintln!("heads: mini folded after losing focus (main focused {main}, app active {active})");
+                        }
                         fold();
                         H.with(|h| h.borrow_mut().folded_at = Some(Instant::now()));
                         with_state(|st| sync(st));
@@ -1024,14 +1058,21 @@ fn open_mini(tid: &str) {
     H.with(|h| {
         if let Some(m) = &h.borrow().mini {
             m.window().set_position(LogicalPosition::new(x, y));
-            let _ = m.show();
-            make_floating(m.window());
-            // You clicked a head: the mini chat takes the keyboard.
-            {
+            // Shown (and given the keyboard: you clicked a head) after the click is handled.
+            let weak = m.as_weak();
+            crate::winops::defer(move || {
+                let Some(m) = weak.upgrade() else { return };
+                if H.with(|h| h.borrow().open.is_none()) {
+                    return;
+                }
+                MAKING_PANEL.with(|p| p.set(true));
+                let _ = m.show();
+                MAKING_PANEL.with(|p| p.set(false));
+                make_floating(m.window());
                 use slint::winit_030::WinitWindowAccessor;
                 m.window().with_winit_window(|w| w.focus_window());
-            }
-            m.invoke_focus_input();
+                m.invoke_focus_input();
+            });
             let weak = m.as_weak();
             slint::Timer::single_shot(Duration::from_millis(40), move || {
                 if let Some(m) = weak.upgrade() {
@@ -1085,7 +1126,16 @@ pub fn fold() {
         }
         if let Some(m) = &h.mini {
             m.set_menu_open(false);
-            let _ = m.hide();
+            // Hidden after the current event is handled (never inside it).
+            let weak = m.as_weak();
+            crate::winops::defer(move || {
+                if H.with(|h| h.borrow().open.is_some()) {
+                    return; // reopened meanwhile
+                }
+                if let Some(m) = weak.upgrade() {
+                    let _ = m.hide();
+                }
+            });
         }
     });
 }
@@ -1123,6 +1173,38 @@ pub fn test_step(step: &str) {
         "hide-main" => {
             if let Some(ui) = H.with(|h| h.borrow().main.clone()).and_then(|w| w.upgrade()) {
                 ui.invoke_close_window();
+            }
+            return;
+        }
+        "stress" => {
+            // Rapid open/fold/peek/hide/focus cycles from timers (inside the event loop).
+            for k in 0..60u64 {
+                slint::Timer::single_shot(Duration::from_millis(120 * k), move || {
+                    let first = H.with(|h| h.borrow().list.first().map(|x| x.tid.clone()));
+                    match k % 6 {
+                        0 => { if let Some(t) = first { open_mini(&t); } }
+                        1 => { H.with(|h| h.borrow_mut().peek = first.map(|t| (t, Instant::now()))); with_state(|st| sync(st)); }
+                        2 => { fold(); with_state(|st| sync(st)); }
+                        3 => { if let Some(s) = H.with(|h| h.borrow().state.clone()) { if let Ok(st) = s.try_lock() { main_focus_changed(true, &st); } } }
+                        4 => { if let Some(s) = H.with(|h| h.borrow().state.clone()) { if let Ok(st) = s.try_lock() { main_focus_changed(false, &st); } } }
+                        _ => { H.with(|h| h.borrow_mut().hover_shown = 0); update_peek(); }
+                    }
+                });
+            }
+            return;
+        }
+        "draft" => {
+            if let Some(m) = H.with(|h| h.borrow().mini.as_ref().map(|m| m.clone_strong())) {
+                m.set_draft("half-typed reply".into());
+            }
+            return;
+        }
+        "main-focus" => {
+            // As if the main window was clicked while a mini chat is open.
+            if let Some(s) = H.with(|h| h.borrow().state.clone()) {
+                if let Ok(st) = s.try_lock() {
+                    main_focus_changed(true, &st);
+                }
             }
             return;
         }
@@ -1245,7 +1327,7 @@ fn update_peek() {
                 if debug && p.window().is_visible() {
                     eprintln!("heads: peek hidden");
                 }
-                let _ = p.hide();
+                crate::winops::panel("peek", p, false);
             }
         });
         return;
@@ -1269,8 +1351,7 @@ fn update_peek() {
             p.set_text(item.peek_text.clone());
             p.set_right_side(right);
             p.window().set_position(LogicalPosition::new(x, y));
-            let _ = p.show();
-            make_floating(p.window());
+            crate::winops::panel("peek", p, true);
         }
     });
 }
@@ -1361,8 +1442,7 @@ fn close_all_with_undo() {
         if let Some(u) = &h.borrow().undo_win {
             u.set_text(if n == 1 { "Chat head closed".into() } else { format!("{n} chat heads closed").into() });
             u.window().set_position(LogicalPosition::new(mx + mw / 2.0 - 150.0, my + mh - 110.0));
-            let _ = u.show();
-            make_floating(u.window());
+            crate::winops::panel("undo", u, true);
         }
     });
 }
@@ -1377,7 +1457,7 @@ fn undo_restore(items: Vec<(String, bool)>) {
         }
         h.undo_until = None;
         if let Some(u) = &h.undo_win {
-            let _ = u.hide();
+            crate::winops::panel("undo", u, false);
         }
     });
     save();
@@ -1386,6 +1466,7 @@ fn undo_restore(items: Vec<(String, bool)>) {
 
 /// Settings: show closed heads again (pinned or with unread), or reset the stack's position.
 pub fn recover(reset_position: bool, st: &State) {
+    set_safe_mode(false);
     if reset_position {
         H.with(|h| {
             let mut h = h.borrow_mut();
@@ -1406,4 +1487,11 @@ pub fn recover(reset_position: bool, st: &State) {
 
 pub fn any_heads() -> bool {
     H.with(|h| !h.borrow().list.is_empty()) && prefs().mode != 0
+}
+
+/// Tests: is the mini chat open, and its draft text.
+pub fn test_mini_state() -> (Option<String>, String) {
+    let open = H.with(|h| h.borrow().open.clone());
+    let draft = H.with(|h| h.borrow().mini.as_ref().map(|m| m.get_draft().to_string())).unwrap_or_default();
+    (open, draft)
 }

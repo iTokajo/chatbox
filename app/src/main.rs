@@ -1,6 +1,7 @@
 //! Courier Native: a Messenger client with a native Slint UI and no webview.
 mod avatar;
 mod heads;
+mod winops;
 mod cache;
 mod core;
 mod media;
@@ -127,6 +128,35 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let cfg = serde_json::json!({ "cookies_file": cookies, "data_dir": data, "e2ee": e2ee });
     heads::init(&ui, state.clone(), if demo { std::env::temp_dir().join("courier-demo") } else { data.clone() });
+    // Crash safety: panics are written to crash.log (message and source line, no message
+    // content), and if the previous run didn't end normally, start with chat heads hidden.
+    let run_dir = if demo { std::env::temp_dir().join("courier-demo") } else { data.clone() };
+    {
+        let log = run_dir.join("crash.log");
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let line = format!("{} panic in {}: {} at {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+                std::thread::current().name().unwrap_or("?"), msg, at);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+                let _ = f.write_all(line.as_bytes());
+            }
+            default_hook(info);
+        }));
+    }
+    let sentinel = run_dir.join("running");
+    let crashed_before = sentinel.exists();
+    let _ = std::fs::write(&sentinel, b"");
+    if crashed_before {
+        heads::set_safe_mode(true);
+        let mut st = state.lock().unwrap();
+        st.status = "Chatbox didn't close normally last time, so chat heads are hidden for now (Settings → Show chat heads).".into();
+        eprintln!("startup: previous run didn't end normally; chat heads hidden this session");
+    }
     // Pinned chats ("Pin chat"): local, survive restarts and --no-cache.
     {
         let dir = if demo { std::env::temp_dir().join("courier-demo") } else { data.clone() };
@@ -457,16 +487,22 @@ fn main() -> Result<(), slint::PlatformError> {
         });
         let w3 = ui.as_weak();
         ui.on_minimize(move || {
-            if let Some(ui) = w3.upgrade() {
-                ui.window().with_winit_window(|w| w.set_minimized(true));
-            }
+            let w3 = w3.clone();
+            winops::defer(move || {
+                if let Some(ui) = w3.upgrade() {
+                    ui.window().with_winit_window(|w| w.set_minimized(true));
+                }
+            });
         });
         let w4 = ui.as_weak();
         ui.on_close_window(move || {
             if heads::any_heads() {
-                if let Some(ui) = w4.upgrade() {
-                    ui.window().with_winit_window(|w| w.set_visible(false));
-                }
+                let w4 = w4.clone();
+                winops::defer(move || {
+                    if let Some(ui) = w4.upgrade() {
+                        ui.window().with_winit_window(|w| w.set_visible(false));
+                    }
+                });
             } else {
                 let _ = slint::quit_event_loop();
             }
@@ -666,6 +702,26 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = &state;
             }
         });
+    }
+    // Test: messages keep arriving (same chat and others) while a mini chat is open with a draft.
+    if std::env::var_os("COURIER_TEST_MSGLOOP").is_some() {
+        for k in 0..40u64 {
+            let (weak, state) = (ui.as_weak(), state.clone());
+            slint::Timer::single_shot(Duration::from_millis(5000 + k * 250), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let mut st = state.lock().unwrap();
+                let open = heads::test_mini_state().0;
+                let tid = if k % 2 == 0 { open.clone().unwrap_or("3".into()) } else { ["3", "900", "901"][(k as usize / 2) % 3].to_string() };
+                st.apply(core::Event { kind: "message".into(), thread_id: tid, sender_id: "4".into(), msg_id: format!("loop{k}"), ts_ms: chrono::Utc::now().timestamp_millis(), text: format!("incoming {k}"), ..Default::default() });
+                let tids: Vec<String> = std::mem::take(&mut st.notices).into_iter().map(|n| n.thread_id).collect();
+                heads::on_new_messages(&tids, &st);
+                refresh(&ui, &st, false);
+                if k % 10 == 9 {
+                    let (open, draft) = heads::test_mini_state();
+                    eprintln!("test: after {} messages: mini open={} draft={:?}", k + 1, open.is_some(), draft);
+                }
+            });
+        }
     }
     // Test: chat heads. Main window loses focus, then new messages arrive in several chats.
     if let Ok(n) = std::env::var("COURIER_TEST_HEADS") {
@@ -886,10 +942,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             if heads::any_heads() {
-                if let Some(ui) = weak.upgrade() {
-                    use slint::winit_030::WinitWindowAccessor;
-                    ui.window().with_winit_window(|w| w.set_visible(false));
-                }
+                let weak = weak.clone();
+                winops::defer(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        use slint::winit_030::WinitWindowAccessor;
+                        ui.window().with_winit_window(|w| w.set_visible(false));
+                    }
+                });
                 slint::CloseRequestResponse::KeepWindowShown
             } else {
                 slint::CloseRequestResponse::HideWindow
@@ -929,7 +988,9 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    ui.run()?;
+    let result = ui.run();
+    let _ = std::fs::remove_file(&sentinel);
+    result?;
     // Last snapshot before quitting, then let the writer finish.
     if let Some(w) = CACHE_WRITER.lock().unwrap().take() {
         let st = state.lock().unwrap();
