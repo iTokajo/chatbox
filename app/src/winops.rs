@@ -23,6 +23,7 @@ pub fn defer(f: impl FnOnce() + 'static) {
             // Never let a panic cross back into AppKit (that aborts); log it instead.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || f())).is_err() {
                 eprintln!("winops: a deferred window change failed (see crash.log)");
+                crate::panic_survived();
             }
         }
         let b: Box<Box<dyn FnOnce()>> = Box::new(Box::new(f));
