@@ -24,6 +24,8 @@ pub struct Snapshot {
     msgs: Vec<(String, Vec<Msg>)>,
     previews: Vec<(String, String, i64)>, // url, card json, fetched ms
     seen: Vec<(String, String, i64)>,     // thread, person, read-up-to ms
+    /// Told once this snapshot is on disk (the last one, at quit).
+    pub ack: Option<mpsc::Sender<()>>,
 }
 
 const PREVIEW_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
@@ -201,7 +203,7 @@ pub fn snapshot(st: &State) -> Snapshot {
         .iter()
         .flat_map(|t| st.seen.get(&t.id).into_iter().flat_map(move |m| m.iter().map(move |(p, ts)| (t.id.clone(), p.clone(), *ts))))
         .collect();
-    Snapshot { self_id: st.self_id.clone(), self_name: st.self_name.clone(), threads, contacts, msgs, previews, seen }
+    Snapshot { self_id: st.self_id.clone(), self_name: st.self_name.clone(), threads, contacts, msgs, previews, seen, ack: None }
 }
 
 fn write(conn: &mut Connection, s: &Snapshot) -> rusqlite::Result<()> {
@@ -265,6 +267,9 @@ pub fn start_writer(path: PathBuf) -> Sender<Snapshot> {
             }
             if let Err(e) = write(&mut conn, &snap) {
                 eprintln!("cache: write failed: {e}");
+            }
+            if let Some(ack) = snap.ack.take() {
+                let _ = ack.send(());
             }
         }
     });

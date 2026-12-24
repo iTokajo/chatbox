@@ -1002,17 +1002,63 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    ui.run()?;
-    // Last snapshot before quitting, then let the writer finish.
+    // Quitting from the menu or the Dock (macOS) ends the process inside AppKit without
+    // returning from ui.run(), so the same clean shutdown also runs just before that.
+    {
+        let state = state.clone();
+        let _ = SHUTDOWN.set(Box::new(move || shutdown(&state)));
+        on_app_terminate(|| run_shutdown());
+    }
+    let result = ui.run();
+    run_shutdown();
+    result
+}
+
+static SHUTDOWN: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Runs the clean shutdown once, whichever way the app is quitting.
+fn run_shutdown() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        if let Some(f) = SHUTDOWN.get() {
+            f();
+        }
+    });
+}
+
+/// Last cache snapshot (waits until it's written, up to 3 s), then stops the core.
+fn shutdown(state: &Arc<Mutex<State>>) {
     if let Some(w) = CACHE_WRITER.lock().unwrap().take() {
-        let st = state.lock().unwrap();
-        let _ = w.send(cache::snapshot(&st));
-        drop(w);
-        std::thread::sleep(Duration::from_millis(300));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut snap = {
+            let st = state.lock().unwrap();
+            cache::snapshot(&st)
+        };
+        snap.ack = Some(tx);
+        let t0 = std::time::Instant::now();
+        if w.send(snap).is_ok() {
+            match rx.recv_timeout(Duration::from_secs(3)) {
+                Ok(()) => eprintln!("cache: saved at quit in {} ms", t0.elapsed().as_millis()),
+                Err(_) => eprintln!("cache: not saved at quit (timed out)"),
+            }
+        }
     }
     core::stop();
-    Ok(())
 }
+
+/// macOS: call `f` on the main thread when the app is about to terminate (Quit menu, Dock, logout).
+#[cfg(target_os = "macos")]
+fn on_app_terminate(f: fn()) {
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
+    let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<NSNotification>| f());
+    let center = NSNotificationCenter::defaultCenter();
+    let name = NSString::from_str("NSApplicationWillTerminateNotification");
+    let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(&name), None, None, &block) };
+    std::mem::forget(token); // observe for the app's whole life
+}
+
+#[cfg(not(target_os = "macos"))]
+fn on_app_terminate(_f: fn()) {}
 
 /// Moves events from the Go core into the shared state and refreshes the UI in batches.
 static CACHE_WRITER: Mutex<Option<std::sync::mpsc::Sender<cache::Snapshot>>> = Mutex::new(None);
