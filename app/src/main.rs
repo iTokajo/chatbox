@@ -60,6 +60,16 @@ fn env_compat() {
 
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
+/// Written by the panic hook; its presence at startup means the last run crashed.
+static CRASH_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// A panic that was caught and survived isn't a crash: forget the marker the hook wrote.
+pub fn panic_survived() {
+    if let Some(p) = CRASH_MARKER.get() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     START.get_or_init(std::time::Instant::now);
     env_compat();
@@ -133,6 +143,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let run_dir = if demo { std::env::temp_dir().join("courier-demo") } else { data.clone() };
     {
         let log = run_dir.join("crash.log");
+        let marker = run_dir.join("crashed");
+        let _ = CRASH_MARKER.set(marker.clone());
         let default_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let msg = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
@@ -145,17 +157,19 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
                 let _ = f.write_all(line.as_bytes());
             }
+            let _ = std::fs::write(&marker, b"");
             default_hook(info);
         }));
     }
-    let sentinel = run_dir.join("running");
-    let crashed_before = sentinel.exists();
-    let _ = std::fs::write(&sentinel, b"");
+    // Only a recorded crash counts. (A "still running" marker can't work: quitting from the
+    // menu, the Dock, logout or restart ends the process without returning from ui.run().)
+    let _ = std::fs::remove_file(run_dir.join("running"));
+    let crashed_before = std::fs::remove_file(run_dir.join("crashed")).is_ok();
     if crashed_before {
         heads::set_safe_mode(true);
         let mut st = state.lock().unwrap();
-        st.status = "Chatbox didn't close normally last time, so chat heads are hidden for now (Settings → Show chat heads).".into();
-        eprintln!("startup: previous run didn't end normally; chat heads hidden this session");
+        st.status = "Chatbox crashed last time, so chat heads are hidden for now (Settings → Show chat heads).".into();
+        eprintln!("startup: previous run crashed; chat heads hidden this session");
     }
     // Pinned chats ("Pin chat"): local, survive restarts and --no-cache.
     {
@@ -988,9 +1002,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         });
     }
-    let result = ui.run();
-    let _ = std::fs::remove_file(&sentinel);
-    result?;
+    ui.run()?;
     // Last snapshot before quitting, then let the writer finish.
     if let Some(w) = CACHE_WRITER.lock().unwrap().take() {
         let st = state.lock().unwrap();
