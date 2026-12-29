@@ -130,3 +130,19 @@ pub fn app_active() -> bool {
         true
     }
 }
+
+/// Move a window that isn't on any attached screen (a display was unplugged, or a saved
+/// frame is off the charts) back to the middle of the main screen.
+#[cfg(target_os = "macos")]
+pub fn keep_on_screen(win: &slint::Window) {
+    with_ns_window(win, |w| unsafe {
+        let screen: *mut objc2::runtime::AnyObject = objc2::msg_send![w, screen];
+        if screen.is_null() {
+            eprintln!("window: main window was off every screen, centering it");
+            let _: () = objc2::msg_send![w, center];
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_on_screen(_win: &slint::Window) {}

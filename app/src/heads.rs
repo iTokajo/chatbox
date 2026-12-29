@@ -334,6 +334,7 @@ pub fn sync(st: &State) {
             }
             fold();
         }
+        ensure_way_back();
         return;
     }
     let (items, more, open, peek_idx, hover, fanned, right) = H.with(|h| {
@@ -386,6 +387,75 @@ pub fn sync(st: &State) {
     if let Some(tid) = open {
         update_mini(st, &tid);
     }
+    ensure_way_back();
+}
+
+thread_local! {
+    /// The main window was hidden by closing it while chat heads were around.
+    static MAIN_HIDDEN: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Close the main window while heads are around: hide it (it stays alive, so a head or the
+/// Dock shows the same window again). With no heads to come back through, it isn't hidden.
+pub fn hide_main_window() -> bool {
+    if !any_heads() {
+        return false;
+    }
+    MAIN_HIDDEN.with(|m| m.set(true));
+    let main = H.with(|h| h.borrow().main.clone());
+    crate::winops::defer(move || {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(ui) = main.and_then(|w| w.upgrade()) {
+            ui.window().with_winit_window(|w| w.set_visible(false));
+        }
+    });
+    true
+}
+
+/// Is the main window hidden (closed while heads were around)?
+pub fn main_hidden() -> bool {
+    MAIN_HIDDEN.with(|m| m.get())
+}
+
+/// Never leave the app with no window at all: when the last head goes away (read elsewhere,
+/// dismissed, heads turned off) while the main window is hidden, show the main window again.
+fn ensure_way_back() {
+    if main_hidden() && !any_heads() {
+        eprintln!("window: no heads left while the main window was hidden, showing it");
+        show_main_window();
+    }
+}
+
+/// The app was activated (open -a, Spotlight, ⌘-Tab): if neither the main window nor any head
+/// is on screen, show the main window.
+pub fn show_if_nothing_visible() {
+    let main = H.with(|h| h.borrow().main.clone());
+    let main_shown = main.and_then(|w| w.upgrade()).map_or(false, |ui| {
+        use slint::winit_030::WinitWindowAccessor;
+        ui.window().with_winit_window(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)).unwrap_or(true)
+    });
+    if !main_shown && !visible_now() {
+        eprintln!("window: app activated with nothing on screen, showing the main window");
+        show_main_window();
+    }
+}
+
+/// Shows the main window and brings it forward: un-hides, un-minimizes, and moves it back
+/// onto a screen if it isn't on any. Used by the heads, the Dock, Window ▸ Chatbox and reopen.
+pub fn show_main_window() {
+    MAIN_HIDDEN.with(|m| m.set(false));
+    let main = H.with(|h| h.borrow().main.clone());
+    crate::winops::defer(move || {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(ui) = main.and_then(|w| w.upgrade()) {
+            ui.window().with_winit_window(|w| {
+                w.set_visible(true);
+                w.set_minimized(false);
+                w.focus_window();
+            });
+            crate::winops::keep_on_screen(ui.window());
+        }
+    });
 }
 
 /// Where the stack goes: docked at the saved edge and height of this display.
@@ -644,17 +714,7 @@ pub fn open_in_courier(tid: &str) {
             crate::refresh(&ui, &st, true);
         }
         // Show the same window again (never re-create it).
-        let weak = ui.as_weak();
-        crate::winops::defer(move || {
-            use slint::winit_030::WinitWindowAccessor;
-            if let Some(ui) = weak.upgrade() {
-                ui.window().with_winit_window(|w| {
-                    w.set_visible(true);
-                    w.set_minimized(false);
-                    w.focus_window();
-                });
-            }
-        });
+        show_main_window();
     }
 }
 
@@ -1175,6 +1235,10 @@ pub fn test_step(step: &str) {
                 ui.invoke_close_window();
             }
             return;
+        }
+        "clear-heads" => {
+            // Every head goes away at once (like chats read on the phone auto-closing them).
+            H.with(|h| h.borrow_mut().list.clear());
         }
         "stress" => {
             // Rapid open/fold/peek/hide/focus cycles from timers (inside the event loop).

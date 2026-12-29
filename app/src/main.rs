@@ -1,4 +1,5 @@
 //! Courier Native: a Messenger client with a native Slint UI and no webview.
+mod appmenu;
 mod avatar;
 mod heads;
 mod winops;
@@ -508,16 +509,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             });
         });
-        let w4 = ui.as_weak();
         ui.on_close_window(move || {
-            if heads::any_heads() {
-                let w4 = w4.clone();
-                winops::defer(move || {
-                    if let Some(ui) = w4.upgrade() {
-                        ui.window().with_winit_window(|w| w.set_visible(false));
-                    }
-                });
-            } else {
+            if !heads::hide_main_window() {
                 let _ = slint::quit_event_loop();
             }
         });
@@ -984,16 +977,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Closing the main window while chat heads are around only hides it (the window stays alive,
     // so opening it again from a head shows the same window instead of building a new one).
     {
-        let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
-            if heads::any_heads() {
-                let weak = weak.clone();
-                winops::defer(move || {
-                    if let Some(ui) = weak.upgrade() {
-                        use slint::winit_030::WinitWindowAccessor;
-                        ui.window().with_winit_window(|w| w.set_visible(false));
-                    }
-                });
+            if heads::hide_main_window() {
                 slint::CloseRequestResponse::KeepWindowShown
             } else {
                 slint::CloseRequestResponse::HideWindow
@@ -1040,6 +1025,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = SHUTDOWN.set(Box::new(move || shutdown(&state)));
         on_app_terminate(|| run_shutdown());
     }
+    // Ways back to the main window (Dock click, Dock menu, Window ▸ Chatbox): needs the
+    // running event loop, since winit makes the app delegate and menu at launch.
+    slint::Timer::single_shot(Duration::from_millis(0), appmenu::install);
     let result = ui.run();
     run_shutdown();
     result

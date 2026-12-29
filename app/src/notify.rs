@@ -4,12 +4,23 @@ use crate::state::Notice;
 /// macOS: notifications go through UNUserNotificationCenter when Chatbox runs as an app bundle
 /// (the first start asks for permission once). An unbundled dev build can't use it, so it falls
 /// back to the notification library under Terminal's identity.
+/// Demo mode never posts or asks for notification permission (it isn't your account).
+fn demo() -> bool {
+    std::env::args().any(|a| a == "--demo")
+}
+
 pub fn init() {
+    if demo() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     mac::init();
 }
 
 pub fn show(n: &Notice) {
+    if demo() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     if mac::show(n) {
         return;
