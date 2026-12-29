@@ -34,6 +34,7 @@ pub struct Notice {
 
 #[derive(Clone)]
 pub struct Msg {
+    /// Facebook's message id, or "otid:<id>" for our own message still waiting for Facebook.
     pub id: String,
     pub sender: String,
     /// Display text including attachment labels (snippets, notifications).
@@ -47,6 +48,13 @@ pub struct Msg {
     pub ts: i64,
     pub from_me: bool,
     pub attachments: Vec<Attachment>,
+}
+
+impl Msg {
+    /// Our own message shown before Facebook has it.
+    pub fn is_pending(&self) -> bool {
+        self.id.starts_with("otid:")
+    }
 }
 
 /// Text shown for a message: its text, or a short label for its attachments.
@@ -225,6 +233,13 @@ impl State {
                 }
             }
             "message" => return self.add_message(ev),
+            // A send Facebook didn't take: its pending bubble goes (the text goes back in the box).
+            "message_removed" => {
+                if let Some(list) = self.msgs.get_mut(&ev.thread_id) {
+                    list.retain(|m| m.id != ev.msg_id);
+                }
+                return self.current.as_deref() == Some(ev.thread_id.as_str());
+            }
             "video_info" => {
                 match ev.attachments.into_iter().next() {
                     Some(card) if ev.error.is_empty() => {
@@ -274,9 +289,33 @@ impl State {
         };
         let list = self.msgs.entry(tid.clone()).or_default();
         if !msg.id.is_empty() {
-            if let Some(existing) = list.iter_mut().find(|m| m.id == msg.id) {
-                *existing = msg;
+            if let Some(i) = list.iter().position(|m| m.id == msg.id) {
+                // "sent" only names the bubble with Facebook's id; a copy from Facebook is better.
+                if ev.name == "sent" {
+                    return false;
+                }
+                // Times can change (the pending bubble's local time vs Facebook's): keep the list sorted.
+                if list[i].ts == msg.ts {
+                    list[i] = msg;
+                } else {
+                    list.remove(i);
+                    let pos = list.partition_point(|m| m.ts <= msg.ts);
+                    list.insert(pos, msg);
+                }
                 return is_open;
+            }
+            // Our own message arriving from Facebook takes the place of its pending bubble.
+            if msg.from_me && !msg.is_pending() {
+                let pending = if !ev.otid.is_empty() {
+                    let id = format!("otid:{}", ev.otid);
+                    list.iter().position(|m| m.id == id)
+                } else {
+                    // No offline threading id on it: the same text sent in the last two minutes.
+                    list.iter().position(|m| m.is_pending() && m.raw == msg.raw && (m.ts - msg.ts).abs() < 120_000)
+                };
+                if let Some(i) = pending {
+                    list.remove(i);
+                }
             }
         }
         let pos = list.partition_point(|m| m.ts <= msg.ts);
@@ -661,4 +700,71 @@ fn unread_skip(reason: &'static str) {
     }
     let n = c.iter().find(|(r, _)| *r == reason).map_or(0, |e| e.1);
     eprintln!("unread: message not counted ({reason}), {n} so far");
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    fn mine(id: &str, otid: &str, text: &str, ts: i64) -> Event {
+        Event { kind: "message".into(), thread_id: "7".into(), sender_id: "1".into(), text: text.into(), ts_ms: ts, from_me: true, msg_id: id.into(), otid: otid.into(), ..Default::default() }
+    }
+    fn ids(st: &State) -> Vec<&str> {
+        st.messages("7").iter().map(|m| m.id.as_str()).collect()
+    }
+    fn three_pending() -> State {
+        let mut st = State::new();
+        for (i, o) in ["11", "12", "13"].iter().enumerate() {
+            st.apply(mine(&format!("otid:{o}"), o, &format!("m{i}"), 1000 + 3000 * i as i64));
+        }
+        st
+    }
+
+    #[test]
+    fn quick_sends_show_at_once_in_order() {
+        assert_eq!(ids(&three_pending()), ["otid:11", "otid:12", "otid:13"]);
+    }
+
+    #[test]
+    fn late_and_out_of_order_echoes_replace_their_bubbles() {
+        let mut st = three_pending();
+        // Facebook's copies (server times a little later): the third first, the middle one last.
+        st.apply(mine("mid.c", "13", "m2", 7050));
+        st.apply(mine("mid.a", "11", "m0", 1040));
+        assert_eq!(ids(&st), ["mid.a", "otid:12", "mid.c"]);
+        st.apply(mine("mid.b", "12", "m1", 4080));
+        assert_eq!(ids(&st), ["mid.a", "mid.b", "mid.c"]);
+        // The same copy again (a later fetch) changes nothing.
+        st.apply(mine("mid.b", "12", "m1", 4080));
+        assert_eq!(ids(&st), ["mid.a", "mid.b", "mid.c"]);
+    }
+
+    #[test]
+    fn sent_ack_names_the_bubble_but_never_overwrites_facebooks_copy() {
+        let mut st = three_pending();
+        let mut ack = mine("mid.a", "11", "m0", 1000);
+        ack.name = "sent".into();
+        st.apply(ack);
+        assert_eq!(ids(&st), ["mid.a", "otid:12", "otid:13"]);
+        st.apply(mine("mid.a", "11", "m0 with preview", 1040));
+        let mut ack = mine("mid.a", "11", "m0", 1000);
+        ack.name = "sent".into();
+        st.apply(ack);
+        assert_eq!(st.messages("7")[0].raw, "m0 with preview");
+        assert_eq!(st.messages("7")[0].ts, 1040);
+    }
+
+    #[test]
+    fn echo_without_otid_matches_same_text() {
+        let mut st = three_pending();
+        st.apply(mine("mid.b", "", "m1", 4100));
+        assert_eq!(ids(&st), ["otid:11", "mid.b", "otid:13"]);
+    }
+
+    #[test]
+    fn rejected_send_removes_only_its_bubble() {
+        let mut st = three_pending();
+        st.apply(Event { kind: "message_removed".into(), thread_id: "7".into(), msg_id: "otid:12".into(), ..Default::default() });
+        assert_eq!(ids(&st), ["otid:11", "otid:13"]);
+    }
 }

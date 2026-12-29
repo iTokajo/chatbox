@@ -70,11 +70,14 @@ type Event struct {
 	FromMe   bool   `json:"from_me,omitempty"`
 	E2EE     bool   `json:"e2ee,omitempty"`
 	MsgID    string `json:"msg_id,omitempty"`
-	Unread   bool   `json:"unread,omitempty"`
-	Group    bool   `json:"group,omitempty"`
-	Initial  bool   `json:"initial,omitempty"`
-	Error    string `json:"error,omitempty"`
-	MutedMs  int64  `json:"muted_until_ms,omitempty"` // -1 = muted forever
+	// Our own sends: the offline threading id Chatbox picked, which ties the bubble shown at once
+	// ("otid:<id>") to the message Facebook stores.
+	Otid    string `json:"otid,omitempty"`
+	Unread  bool   `json:"unread,omitempty"`
+	Group   bool   `json:"group,omitempty"`
+	Initial bool   `json:"initial,omitempty"`
+	Error   string `json:"error,omitempty"`
+	MutedMs int64  `json:"muted_until_ms,omitempty"` // -1 = muted forever
 
 	Attachments []Attachment `json:"attachments,omitempty"`
 	// For "history" events.
@@ -150,6 +153,15 @@ type core struct {
 	// Encrypted history (secure backup), see history.go.
 	threadTs sync.Map // wa thread key (int64) -> last activity ms, for encrypted chats
 	hist     histState
+
+	// Plain chats: Facebook only tells this web session that "something changed" and Chatbox then
+	// re-reads the chat list, which carries just the newest message per chat (and messagix does it at
+	// most every 30 s). To show every message, a chat whose activity moves on gets its latest page
+	// fetched, as when you open it. See refreshLatest.
+	plainActivity sync.Map // plain thread key (int64) -> last activity ms seen
+	refreshing    sync.Map // plain thread key (int64) -> struct{}, a fetch is queued or running
+	watched       sync.Map // plain thread key (int64) -> time.Time: chats you sent to or are reading
+	fetchedAt     sync.Map // plain thread key (int64) -> time.Time of the last latest-messages fetch
 }
 
 type pendingRead struct {
@@ -205,6 +217,7 @@ func (c *core) emitTable(tbl *table.LSTable, initial bool) {
 			Avatar:   cmpStr(t.ThreadPictureUrl, t.ThreadPictureUrlFallback),
 		})
 	}
+	c.followPlainActivity(tbl, initial)
 	for _, t := range tbl.LSSetThreadImageURL {
 		c.emit(Event{Type: "thread_image", ThreadID: fmt.Sprint(c.mapKey(t.ThreadKey)), Avatar: cmpStr(t.ImageURL, t.ImageFallbackURL)})
 	}
@@ -350,6 +363,7 @@ func (c *core) emitMessage(m *table.WrappedMessage, initial bool) {
 	c.emit(Event{
 		Type: "message", ThreadID: fmt.Sprint(m.ThreadKey), SenderID: fmt.Sprint(m.SenderId),
 		Text: m.Text, TsMs: m.TimestampMs, FromMe: m.SenderId == c.selfID, Initial: initial, MsgID: m.MessageId,
+		Otid:        m.OfflineThreadingId,
 		Attachments: atts,
 		ReplyTo:     m.ReplySourceId, ReplyText: cmpStr(m.ReplyMessageText, m.ReplySnippet), ReplySender: nonZero(m.ReplyToUserId),
 	})
@@ -720,18 +734,40 @@ func sendTextReply(threadID int64, text, replyID, replySender string) error {
 	if c == nil {
 		return errors.New("not started")
 	}
-	if tt, ok := c.threadKind(threadID); ok && tt.IsWhatsApp() {
-		c.log.Info().Int64("thread_type", int64(tt)).Msg("send: encrypted path")
-		err := c.sendEncryptedText(c.mapKey(threadID), tt, text, replyID, replySender)
+	// Show the message at once, before Facebook answers. The bubble's id is "otid:<otid>"; the
+	// message Facebook stores carries the same offline threading id, which swaps it for the real one.
+	otid := methods.GenerateEpochID()
+	tt, _ := c.threadKind(threadID)
+	key := threadID
+	if tt.IsWhatsApp() {
+		key = c.mapKey(threadID)
+	}
+	started := time.Now()
+	c.emit(Event{Type: "message", ThreadID: fmt.Sprint(key), SenderID: fmt.Sprint(c.selfID), Text: text,
+		TsMs: started.UnixMilli(), FromMe: true, MsgID: fmt.Sprintf("otid:%d", otid), Otid: fmt.Sprint(otid),
+		E2EE: tt.IsWhatsApp(), ReplyTo: replyID, ReplySender: replySender})
+	err := c.sendTextOTID(threadID, tt, otid, text, replyID, replySender)
+	if err != nil {
+		// Facebook didn't take it: take the bubble away again (the app puts the text back in the box).
+		c.emit(Event{Type: "message_removed", ThreadID: fmt.Sprint(key), MsgID: fmt.Sprintf("otid:%d", otid)})
+		return err
+	}
+	c.log.Debug().Int64("otid", otid).Int64("ms", time.Since(started).Milliseconds()).Msg("send: acknowledged")
+	return nil
+}
+
+func (c *core) sendTextOTID(threadID int64, tt table.ThreadType, otid int64, text, replyID, replySender string) error {
+	if tt.IsWhatsApp() {
+		c.log.Info().Int64("thread_type", int64(tt)).Int64("otid", otid).Msg("send: encrypted path")
+		err := c.sendEncryptedText(c.mapKey(threadID), tt, otid, text, replyID, replySender)
 		if err != nil {
 			c.log.Err(err).Msg("send failed (encrypted)")
 		}
 		return err
 	}
-	tt, _ := c.threadKind(threadID)
-	c.log.Info().Int64("thread_type", int64(tt)).Msg("send: plain path")
+	c.log.Info().Int64("thread_type", int64(tt)).Int64("otid", otid).Msg("send: plain path")
 	task := &socket.SendMessageTask{
-		ThreadId: threadID, Otid: methods.GenerateEpochID(), Text: text,
+		ThreadId: threadID, Otid: otid, Text: text,
 		Source: table.MESSENGER_INBOX_IN_THREAD, InitiatingSource: table.FACEBOOK_INBOX,
 		SendType: table.TEXT, SyncGroup: 1,
 	}
@@ -745,9 +781,8 @@ func sendTextReply(threadID int64, text, replyID, replySender string) error {
 		c.log.Err(err).Msg("send failed (plain)")
 		return err
 	}
-	// The response table carries the echoed message; surface it like any other update.
+	// The response usually carries no message, only the id Facebook gave it (LSReplaceOptimsiticMessage).
 	if resp != nil {
-		c.emitTable(resp, false)
 		if len(resp.LSMarkOptimisticMessageFailed) > 0 {
 			reason := resp.LSMarkOptimisticMessageFailed[0].Message
 			if reason == "" {
@@ -756,8 +791,94 @@ func sendTextReply(threadID int64, text, replyID, replySender string) error {
 			c.log.Error().Str("reason", reason).Msg("send failed (plain): rejected")
 			return errors.New(reason)
 		}
+		c.emitTable(resp, false)
+		for _, r := range resp.LSReplaceOptimsiticMessage {
+			if r.OfflineThreadingId == fmt.Sprint(otid) && r.MessageId != "" {
+				// Same bubble, now under Facebook's id (so reactions and replies to it work).
+				c.emit(Event{Type: "message", ThreadID: fmt.Sprint(threadID), SenderID: fmt.Sprint(c.selfID), Text: text,
+					TsMs: otid >> 22, FromMe: true, MsgID: r.MessageId, Otid: r.OfflineThreadingId, Name: "sent",
+					Group: !tt.IsOneToOne(), ReplyTo: replyID, ReplySender: replySender})
+			}
+		}
 	}
+	// Fetch the chat's latest messages shortly, for Facebook's own copy (exact time, link previews).
+	c.watch(threadID)
+	c.refreshLatest(threadID, 1500*time.Millisecond, "sent")
 	return nil
+}
+
+// watch marks a plain chat as one you're using right now: any "something changed" signal from
+// Facebook then fetches its latest messages straight away instead of waiting for the chat list.
+func (c *core) watch(key int64) { c.watched.Store(key, time.Now()) }
+
+const watchFor = 3 * time.Minute
+
+// followPlainActivity fetches the latest page of plain chats whose activity moved on, so messages
+// that the chat list skipped (it carries only the newest per chat) still show up.
+func (c *core) followPlainActivity(tbl *table.LSTable, initial bool) {
+	for _, t := range tbl.LSDeleteThenInsertThread {
+		if t.ThreadType.IsWhatsApp() || c.isEncrypted(c.mapKey(t.ThreadKey)) {
+			continue
+		}
+		prev, known := c.plainActivity.Load(t.ThreadKey)
+		if known && t.LastActivityTimestampMs <= prev.(int64) {
+			continue
+		}
+		c.plainActivity.Store(t.ThreadKey, t.LastActivityTimestampMs)
+		if known && !initial {
+			c.refreshLatest(t.ThreadKey, 0, "activity")
+		}
+	}
+	if initial {
+		return
+	}
+	// A bare sequence bump: something changed somewhere, and the chat list follows in up to 30 s.
+	// Chats in use get their latest messages now.
+	if len(tbl.LSUpsertSequenceId) > 0 && len(tbl.LSDeleteThenInsertThread) == 0 && len(tbl.LSUpsertMessage) == 0 && len(tbl.LSInsertMessage) == 0 {
+		c.watched.Range(func(k, v any) bool {
+			if time.Since(v.(time.Time)) > watchFor {
+				c.watched.Delete(k)
+			} else {
+				c.refreshLatest(k.(int64), 300*time.Millisecond, "bump")
+			}
+			return true
+		})
+	}
+}
+
+// refreshLatest fetches a plain chat's newest messages (as opening it does), once at a time per chat.
+func (c *core) refreshLatest(key int64, delay time.Duration, why string) {
+	// Sequence bumps come every few seconds while anything happens; one fetch per 2 s is plenty.
+	if last, ok := c.fetchedAt.Load(key); ok && why == "bump" && time.Since(last.(time.Time)) < 2*time.Second {
+		return
+	}
+	if _, busy := c.refreshing.LoadOrStore(key, struct{}{}); busy {
+		return
+	}
+	time.AfterFunc(delay, func() {
+		defer c.refreshing.Delete(key)
+		if c.ctx.Err() != nil {
+			return
+		}
+		started := time.Now()
+		c.fetchedAt.Store(key, started)
+		resp, err := c.cli.ExecuteTasks(c.ctx, &socket.CreateThreadTask{ThreadFBID: key, SyncGroup: 1})
+		if err != nil {
+			c.log.Warn().Err(err).Str("why", why).Msg("latest messages fetch failed")
+			return
+		}
+		if resp == nil {
+			return
+		}
+		n := len(resp.LSUpsertMessage) + len(resp.LSInsertMessage)
+		c.log.Debug().Str("why", why).Int("messages", n).Int64("ms", time.Since(started).Milliseconds()).Msg("latest messages fetched")
+		for _, t := range resp.LSDeleteThenInsertThread {
+			if prev, ok := c.plainActivity.Load(t.ThreadKey); !ok || t.LastActivityTimestampMs > prev.(int64) {
+				c.plainActivity.Store(t.ThreadKey, t.LastActivityTimestampMs)
+			}
+		}
+		c.emitTable(resp, false)
+	})
 }
 
 func (c *core) e2eeJID(threadID int64, tt table.ThreadType) waTypes.JID {
@@ -768,7 +889,7 @@ func (c *core) e2eeJID(threadID int64, tt table.ThreadType) waTypes.JID {
 	return waTypes.NewJID(fmt.Sprint(threadID), server)
 }
 
-func (c *core) sendEncryptedText(threadID int64, tt table.ThreadType, text, replyID, replySender string) error {
+func (c *core) sendEncryptedText(threadID int64, tt table.ThreadType, otid int64, text, replyID, replySender string) error {
 	wa := c.e2ee
 	if wa == nil || !wa.IsConnected() {
 		if !c.cfg.E2EE {
@@ -794,14 +915,14 @@ func (c *core) sendEncryptedText(threadID int64, tt table.ThreadType, text, repl
 			Participant: proto.String(waTypes.NewJID(replySender, waTypes.MessengerServer).String()),
 		}
 	}
-	id := fmt.Sprint(methods.GenerateEpochID())
+	id := fmt.Sprint(otid)
 	resp, err := wa.SendFBMessage(c.ctx, c.e2eeJID(threadID, tt), msg, meta, whatsmeow.SendRequestExtra{ID: id})
 	if err != nil {
 		return err
 	}
-	// Our own sends don't come back as events; show the message right away.
+	// Our own sends don't come back as events: swap the pending bubble for the sent message.
 	c.emit(Event{Type: "message", E2EE: true, ThreadID: fmt.Sprint(threadID), SenderID: fmt.Sprint(c.selfID),
-		Text: text, TsMs: resp.Timestamp.UnixMilli(), FromMe: true, MsgID: id,
+		Text: text, TsMs: resp.Timestamp.UnixMilli(), FromMe: true, MsgID: id, Otid: id,
 		Group: tt == table.ENCRYPTED_OVER_WA_GROUP, ReplyTo: replyID, ReplySender: replySender})
 	return nil
 }
@@ -957,6 +1078,9 @@ func (c *core) refreshReads(key int64) {
 	sg := 1
 	if c.isEncrypted(key) {
 		sg = 95
+	} else {
+		// The app asks this for the chat open in the focused window: keep that chat live.
+		c.watch(key)
 	}
 	tbl, err := c.cli.ExecuteTasks(c.ctx, &socket.FetchThreadsTask{
 		ParentThreadKey: -1, ReferenceThreadKey: 0, ReferenceActivityTimestamp: 9999999999999,

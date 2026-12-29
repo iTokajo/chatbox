@@ -188,7 +188,8 @@ pub fn snapshot(st: &State) -> Snapshot {
                 }
             }
         }
-        msgs.push((t.id.clone(), tail.to_vec()));
+        // Bubbles still waiting for Facebook aren't cached: Facebook's copy replaces them.
+        msgs.push((t.id.clone(), tail.iter().filter(|m| !m.is_pending()).cloned().collect()));
     }
     let cutoff = chrono::Utc::now().timestamp_millis() - PREVIEW_TTL_MS;
     let mut previews: Vec<(String, String, i64)> = st
