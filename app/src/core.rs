@@ -41,6 +41,9 @@ pub struct Event {
     pub initial: bool,
     pub error: String,
     pub msg_id: String,
+    /// Our own sends: the offline threading id that ties the bubble shown at once ("otid:<id>") to
+    /// the message Facebook stores.
+    pub otid: String,
     pub unread: bool,
     pub group: bool,
     pub muted_until_ms: i64,

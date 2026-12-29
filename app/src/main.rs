@@ -697,6 +697,37 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    // Test: three quick sends in the demo group: pending bubbles at once, then Facebook's copies
+    // arriving out of order and late (demo has no network, so the events are made up here).
+    if std::env::var("COURIER_TEST_SENDS").is_ok() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let ev = |id: &str, otid: &str, text: &str, ts: i64| core::Event {
+            kind: "message".into(), thread_id: "900".into(), sender_id: "1".into(), text: text.into(), ts_ms: ts,
+            from_me: true, msg_id: id.into(), otid: otid.into(), group: true, ..Default::default()
+        };
+        let steps: Vec<(u64, Vec<core::Event>)> = vec![
+            (1500, vec![ev("otid:1", "1", "first", now)]),
+            (1700, vec![ev("otid:2", "2", "second", now + 200)]),
+            (1900, vec![ev("otid:3", "3", "third", now + 400)]),
+            (4000, vec![ev("mid.3", "3", "third", now + 450), ev("mid.1", "1", "first", now + 60)]),
+            (7000, vec![ev("mid.2", "2", "second", now + 260)]),
+        ];
+        for (at, evs) in steps {
+            let (weak, state) = (ui.as_weak(), state.clone());
+            slint::Timer::single_shot(Duration::from_millis(at), move || {
+                let mut st = state.lock().unwrap();
+                st.select("900");
+                for e in evs {
+                    st.apply(e);
+                }
+                let tail: Vec<String> = st.messages("900").iter().rev().take(3).rev().map(|m| format!("{}={}", m.id, m.raw)).collect();
+                eprintln!("test sends: {}", tail.join(" "));
+                if let Some(ui) = weak.upgrade() {
+                    refresh(&ui, &st, true);
+                }
+            });
+        }
+    }
     // Test: jump to a message as if its reply quote was clicked.
     if let Ok(id) = std::env::var("COURIER_TEST_JUMP") {
         let (weak, state) = (ui.as_weak(), state.clone());
