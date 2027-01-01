@@ -200,6 +200,7 @@ component ChatRow inherits Rectangle {
     callback drag-move(length);
     callback drag-end(int, bool); // landing index, cancelled
     property <bool> pressed;
+    property <string> pressed-id;
     property <length> py;
     property <bool> me-dragging: root.drag-from == root.index && root.drag-from >= 0;
     // Where the dragged row would land (crossing a row's midpoint moves the gap).
@@ -233,13 +234,16 @@ component ChatRow inherits Rectangle {
             if (ev.button == PointerEventButton.right && ev.kind == PointerEventKind.down) {
                 root.menu-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
-                root.pressed = true; root.py = self.mouse-y;
+                root.pressed = true; root.py = self.mouse-y; root.pressed-id = root.chat.id;
             } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
                 if (root.me-dragging) {
                     // (handled at window level)
-                } else if (root.pressed && root.drag-from < 0 && abs(self.mouse-y - root.py) <= 4px) {
+                } else if (root.pressed && root.drag-from < 0 && abs(self.mouse-y - root.py) <= 4px && root.pressed-id == root.chat.id) {
+                    // (Same chat as pressed: the list may have reordered under the pointer.)
                     root.clicked();
                 }
+                root.pressed = false;
+            } else if (ev.kind == PointerEventKind.cancel) {
                 root.pressed = false;
             }
         }
