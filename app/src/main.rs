@@ -1,6 +1,7 @@
 //! Courier Native: a Messenger client with a native Slint UI and no webview.
 mod appmenu;
 mod avatar;
+mod vidprep;
 mod heads;
 mod winops;
 mod cache;
@@ -74,6 +75,39 @@ pub fn panic_survived() {
 fn main() -> Result<(), slint::PlatformError> {
     START.get_or_init(std::time::Instant::now);
     env_compat();
+    // Check tool: `chatbox --prep-video IN OUT_DIR` makes IN phone-safe as a send would, keeps
+    // the result in OUT_DIR, and prints what it did (nothing is sent).
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if a.len() == 4 && a[1] == "--prep-video" {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let mut last = -1i32;
+            match vidprep::prepare(std::path::Path::new(&a[2]), &mut |f| {
+                let p = (f * 10.0) as i32;
+                if p != last {
+                    last = p;
+                    eprintln!("progress {:.0}%", f * 100.0);
+                }
+            }, &cancel) {
+                Ok(v) => {
+                    let dir = std::path::Path::new(&a[3]);
+                    let _ = std::fs::create_dir_all(dir);
+                    let out = dir.join(v.path.file_name().unwrap());
+                    let _ = std::fs::copy(&v.path, &out);
+                    if let Some(t) = &v.thumb {
+                        let _ = std::fs::copy(t, dir.join("thumb.jpg"));
+                    }
+                    println!("{} {} {}x{} {:.2}s thumb={}", v.how, out.display(), v.width, v.height, v.seconds, v.thumb.is_some());
+                    v.cleanup();
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    println!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    }
     notify::init();
     let mut use_cache = true;
     let mut play_file: Option<String> = None;
@@ -414,8 +448,14 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_remove_staged(move |i| {
             STAGED.with(|s| {
                 let mut s = s.borrow_mut();
-                if (i as usize) < s.len() && s[i as usize].status != "Sending…" {
-                    s.remove(i as usize);
+                if (i as usize) < s.len() {
+                    if let Some(c) = &s[i as usize].cancel {
+                        // A video still converting: stop it (removing it cancels the send).
+                        c.store(true, std::sync::atomic::Ordering::Relaxed);
+                        s.remove(i as usize);
+                    } else if s[i as usize].status != "Sending…" {
+                        s.remove(i as usize);
+                    }
                 }
             });
             if let Some(ui) = weak.upgrade() {
@@ -1866,6 +1906,8 @@ struct Staged {
     img: Option<slint::Image>,
     status: String,
     too_large: bool,
+    /// Set while a video is being converted before sending (removing the item cancels it).
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 thread_local! {
@@ -1902,13 +1944,14 @@ fn stage_paths(ui: &AppWindow, paths: Vec<std::path::PathBuf>) {
             v
         });
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let too_large = meta.len() > MAX_SEND;
+        // Videos are converted before sending, so only other files are limited by their size here.
+        let too_large = meta.len() > MAX_SEND && !vidprep::is_video(&path);
         let status = if too_large { "Too large (max 100 MB)".to_string() } else { String::new() };
         let is_image = matches!(
             path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
             Some("jpg" | "jpeg" | "png" | "gif" | "webp")
         );
-        STAGED.with(|s| s.borrow_mut().push(Staged { id, path: path.clone(), name, img: None, status, too_large }));
+        STAGED.with(|s| s.borrow_mut().push(Staged { id, path: path.clone(), name, img: None, status, too_large, cancel: None }));
         if is_image && !too_large {
             let weak = ui.as_weak();
             std::thread::spawn(move || {
@@ -1962,13 +2005,17 @@ pub fn clipboard_paths() -> Vec<std::path::PathBuf> {
 /// Sends the staged files (the text goes along as the first file's caption). Returns false if
 /// there was nothing staged.
 fn send_staged(ui: &AppWindow, tid: i64, text: &str) -> bool {
-    let jobs: Vec<(u64, String)> = STAGED.with(|s| {
+    let jobs: Vec<(u64, String, std::sync::Arc<std::sync::atomic::AtomicBool>)> = STAGED.with(|s| {
         s.borrow_mut()
             .iter_mut()
-            .filter(|x| !x.too_large && x.status != "Sending…")
+            .filter(|x| !x.too_large && x.status != "Sending…" && x.cancel.is_none())
             .map(|x| {
                 x.status = "Sending…".into();
-                (x.id, x.path.to_string_lossy().into_owned())
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                if vidprep::is_video(&x.path) {
+                    x.cancel = Some(cancel.clone());
+                }
+                (x.id, x.path.to_string_lossy().into_owned(), cancel)
             })
             .collect()
     });
@@ -1979,9 +2026,21 @@ fn send_staged(ui: &AppWindow, tid: i64, text: &str) -> bool {
     let weak = ui.as_weak();
     let caption = text.to_string();
     std::thread::spawn(move || {
-        for (i, (id, path)) in jobs.into_iter().enumerate() {
+        for (i, (id, path, cancel)) in jobs.into_iter().enumerate() {
             let cap = if i == 0 { caption.as_str() } else { "" };
-            let result = core::send_file(tid, &path, cap);
+            let w2 = weak.clone();
+            let mut progress = move |f: f32| {
+                let status = if f >= 1.0 { "Sending…".to_string() } else { format!("Converting video… {:.0}%", f * 100.0) };
+                let _ = w2.upgrade_in_event_loop(move |ui| {
+                    STAGED.with(|s| {
+                        if let Some(x) = s.borrow_mut().iter_mut().find(|x| x.id == id) {
+                            x.status = status;
+                        }
+                    });
+                    update_staged(&ui);
+                });
+            };
+            let result = core::send_file_with(&[tid], &path, cap, &mut progress, &cancel).into_iter().next().unwrap_or(Ok(()));
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 STAGED.with(|s| {
                     let mut s = s.borrow_mut();
@@ -1990,6 +2049,7 @@ fn send_staged(ui: &AppWindow, tid: i64, text: &str) -> bool {
                         Err(e) => {
                             if let Some(x) = s.iter_mut().find(|x| x.id == id) {
                                 x.status = format!("Not sent: {e}");
+                                x.cancel = None;
                             }
                         }
                     }
@@ -2876,12 +2936,15 @@ fn send_texts(ui: &AppWindow, tids: Vec<i64>, text: String) {
 fn send_files(ui: &AppWindow, tids: Vec<i64>, path: String) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let mut failed = 0;
-        for tid in &tids {
-            if core::send_file(*tid, &path, "").is_err() {
-                failed += 1;
+        let w2 = weak.clone();
+        let mut progress = move |f: f32| {
+            if f < 1.0 {
+                let msg = format!("Converting video… {:.0}%", f * 100.0);
+                let _ = w2.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
             }
-        }
+        };
+        let results = core::send_file_with(&tids, &path, "", &mut progress, &std::sync::atomic::AtomicBool::new(false));
+        let failed = results.iter().filter(|r| r.is_err()).count();
         let _ = weak.upgrade_in_event_loop(move |ui| {
             ui.set_status(if failed > 0 { format!("Couldn't send to {failed} chat(s)") } else { "Sent".to_string() }.into());
         });

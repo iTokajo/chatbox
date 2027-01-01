@@ -22,6 +22,7 @@ extern "C" {
     fn courier_cached_video(url: *const c_char) -> *mut c_char;
     fn courier_video_download(url: *const c_char, force: c_int) -> c_int;
     fn courier_send_file(thread_id: i64, path: *const c_char, caption: *const c_char) -> c_int;
+    fn courier_send_video(thread_id: i64, path: *const c_char, caption: *const c_char, width: c_int, height: c_int, seconds: f64, thumb: *const c_char) -> c_int;
     fn courier_send_text_reply(thread_id: i64, text: *const c_char, reply_id: *const c_char, reply_sender: *const c_char) -> c_int;
     fn courier_send_reaction(thread_id: i64, msg_id: *const c_char, target_sender: *const c_char, emoji: *const c_char) -> c_int;
 }
@@ -182,8 +183,46 @@ pub fn fetch_preview(url: &str) {
     }
 }
 
-/// Uploads and sends one file (blocking; call off the UI thread).
+/// Uploads and sends one file (blocking; call off the UI thread). Videos are made phone-safe
+/// first (see vidprep).
 pub fn send_file(thread_id: i64, path: &str, caption: &str) -> Result<(), String> {
+    send_file_with(&[thread_id], path, caption, &mut |_| {}, &std::sync::atomic::AtomicBool::new(false)).into_iter().next().unwrap_or(Ok(()))
+}
+
+/// Sends one file to each chat (a video is converted once). `progress` gets 0.0–1.0 while a
+/// video is converted; `cancel` stops the conversion. One result per chat.
+pub fn send_file_with(thread_ids: &[i64], path: &str, caption: &str, progress: &mut dyn FnMut(f32), cancel: &std::sync::atomic::AtomicBool) -> Vec<Result<(), String>> {
+    if !crate::vidprep::is_video(std::path::Path::new(path)) {
+        return thread_ids.iter().map(|t| send_file_raw(*t, path, caption)).collect();
+    }
+    match crate::vidprep::prepare(std::path::Path::new(path), progress, cancel) {
+        Ok(v) => {
+            let out = thread_ids.iter().map(|t| send_video_raw(*t, &v, caption)).collect();
+            v.cleanup();
+            out
+        }
+        Err(e) if e == "cancelled" => thread_ids.iter().map(|_| Err(e.clone())).collect(),
+        Err(e) if e.starts_with("too long") || e.starts_with("still too large") => thread_ids.iter().map(|_| Err(e.clone())).collect(),
+        Err(e) => {
+            // Couldn't read or convert it: send the file as it is, as before.
+            eprintln!("video: couldn't prepare it ({e}), sending the original");
+            thread_ids.iter().map(|t| send_file_raw(*t, path, caption)).collect()
+        }
+    }
+}
+
+fn send_video_raw(thread_id: i64, v: &crate::vidprep::Prepared, caption: &str) -> Result<(), String> {
+    let p = CString::new(v.path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let c = CString::new(caption).map_err(|e| e.to_string())?;
+    let t = CString::new(v.thumb.as_ref().map(|t| t.to_string_lossy().into_owned()).unwrap_or_default()).unwrap_or_default();
+    if unsafe { courier_send_video(thread_id, p.as_ptr(), c.as_ptr(), v.width as c_int, v.height as c_int, v.seconds, t.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(take(unsafe { courier_last_error() }).unwrap_or_default())
+    }
+}
+
+fn send_file_raw(thread_id: i64, path: &str, caption: &str) -> Result<(), String> {
     let p = CString::new(path).map_err(|e| e.to_string())?;
     let c = CString::new(caption).map_err(|e| e.to_string())?;
     if unsafe { courier_send_file(thread_id, p.as_ptr(), c.as_ptr()) } == 0 {
