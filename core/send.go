@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -54,6 +55,58 @@ func courier_send_file(threadID C.longlong, path *C.char, caption *C.char) C.int
 	return 0
 }
 
+// videoMeta is what the app measured for a video it prepared (converted to MP4): the real size,
+// the length, and a JPEG first frame. Zero values mean unknown.
+type videoMeta struct {
+	Width, Height int
+	Seconds       float64
+	Thumb         []byte
+}
+
+//export courier_send_video
+func courier_send_video(threadID C.longlong, path, caption *C.char, width, height C.int, seconds C.double, thumbPath *C.char) C.int {
+	c := getCore()
+	if c == nil {
+		lastError = "not started"
+		return 1
+	}
+	meta := &videoMeta{Width: int(width), Height: int(height), Seconds: float64(seconds)}
+	if tp := C.GoString(thumbPath); tp != "" {
+		meta.Thumb, _ = os.ReadFile(tp)
+	}
+	if err := c.sendFileMeta(int64(threadID), C.GoString(path), C.GoString(caption), meta); err != nil {
+		lastError = err.Error()
+		return 1
+	}
+	return 0
+}
+
+var urlRe = regexp.MustCompile(`https?://\S+`)
+
+// safeErr is an error's text without any URL in it (upload URLs carry tokens).
+func safeErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	t := urlRe.ReplaceAllString(err.Error(), "<url>")
+	if len(t) > 200 {
+		t = t[:200]
+	}
+	return t
+}
+
+// videoSeconds rounds a length up to whole seconds, like the reference client (nil if unknown).
+func videoSeconds(s float64) *uint32 {
+	if s <= 0 {
+		return nil
+	}
+	n := uint32(s)
+	if float64(n) < s {
+		n++
+	}
+	return proto.Uint32(n)
+}
+
 func fileKind(mimeType string) string {
 	switch {
 	case mimeType == "image/gif":
@@ -69,6 +122,10 @@ func fileKind(mimeType string) string {
 }
 
 func (c *core) sendFile(threadID int64, path, caption string) error {
+	return c.sendFileMeta(threadID, path, caption, nil)
+}
+
+func (c *core) sendFileMeta(threadID int64, path, caption string, meta *videoMeta) error {
 	st, err := os.Stat(path)
 	if err != nil {
 		return errors.New("can't read the file")
@@ -88,10 +145,10 @@ func (c *core) sendFile(threadID int64, path, caption string) error {
 	mimeType = strings.Split(mimeType, ";")[0]
 	kind := fileKind(mimeType)
 	if tt, ok := c.threadKind(threadID); ok && tt.IsWhatsApp() {
-		c.log.Info().Str("kind", kind).Int("bytes", len(data)).Msg("send file: encrypted path")
-		err = c.sendEncryptedFile(c.mapKey(threadID), tt, data, name, mimeType, kind, caption)
+		c.log.Info().Str("kind", kind).Str("mime", mimeType).Int("bytes", len(data)).Bool("prepared", meta != nil).Msg("send file: encrypted path")
+		err = c.sendEncryptedFile(c.mapKey(threadID), tt, data, name, mimeType, kind, caption, meta)
 	} else {
-		c.log.Info().Str("kind", kind).Int("bytes", len(data)).Msg("send file: plain path")
+		c.log.Info().Str("kind", kind).Str("mime", mimeType).Int("bytes", len(data)).Bool("prepared", meta != nil).Msg("send file: plain path")
 		err = c.sendPlainFile(threadID, data, name, mimeType, caption)
 	}
 	if err != nil {
@@ -105,6 +162,7 @@ func (c *core) sendPlainFile(threadID int64, data []byte, name, mimeType, captio
 		Filename: name, MimeType: mimeType, MediaData: data,
 	})
 	if err != nil {
+		c.log.Warn().Str("why", safeErr(err)).Int("bytes", len(data)).Msg("send file: plain upload failed")
 		return errors.New("upload failed")
 	}
 	id := resp.Payload.RealMetadata.GetFbId()
@@ -181,7 +239,7 @@ func videoThumb(data []byte) ([]byte, int, int) {
 	return thumb, cfg.Width, cfg.Height
 }
 
-func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, name, mimeType, kind, caption string) error {
+func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, name, mimeType, kind, caption string, meta *videoMeta) error {
 	wa := c.e2ee
 	if wa == nil || !wa.IsConnected() {
 		return errors.New("encrypted chats are still connecting, try again in a moment")
@@ -192,6 +250,7 @@ func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, na
 	}[kind]
 	up, err := wa.Upload(c.ctx, data, mediaType)
 	if err != nil {
+		c.log.Warn().Str("why", safeErr(err)).Int("bytes", len(data)).Msg("send file: encrypted upload failed")
 		return errors.New("upload failed")
 	}
 	width, height := 0, 0
@@ -208,7 +267,16 @@ func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, na
 	fileLength := proto.Uint64(uint64(len(data)))
 	if kind == "video" {
 		fileLength = nil
-		if td, w, h := videoThumb(data); td != nil {
+		td, w, h := []byte(nil), 0, 0
+		if meta != nil && len(meta.Thumb) > 0 {
+			if cfg, _, err := image.DecodeConfig(bytes.NewReader(meta.Thumb)); err == nil {
+				td, w, h = meta.Thumb, cfg.Width, cfg.Height
+			}
+		}
+		if td == nil {
+			td, w, h = videoThumb(data)
+		}
+		if td != nil {
 			width, height = w, h
 			if tu, err := wa.Upload(c.ctx, td, whatsmeow.MediaImage); err == nil {
 				thumb = &waMediaTransport.WAMediaTransport_Ancillary_Thumbnail{
@@ -251,10 +319,7 @@ func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, na
 		}
 		err = m.Set(&waMediaTransport.VideoTransport{
 			Integral: &waMediaTransport.VideoTransport_Integral{Transport: transport},
-			Ancillary: &waMediaTransport.VideoTransport_Ancillary{
-				Height: proto.Uint32(uint32(height)), Width: proto.Uint32(uint32(width)), Caption: capText,
-				GifPlayback: proto.Bool(kind == "gif"), Sidecar: sidecar, IsHd: proto.Bool(false),
-			},
+			Ancillary: videoAncillary(kind, width, height, meta, capText, sidecar),
 		})
 		content = &waConsumerApplication.ConsumerApplication_Content_VideoMessage{VideoMessage: m}
 	case "audio":
@@ -294,6 +359,22 @@ func (c *core) sendEncryptedFile(key int64, tt table.ThreadType, data []byte, na
 		Text: text, Attachments: atts, TsMs: resp.Timestamp.UnixMilli(), FromMe: true, MsgID: id,
 		Group: tt == table.ENCRYPTED_OVER_WA_GROUP})
 	return nil
+}
+
+// videoAncillary is the video part of an encrypted media message. With the app's measurements it
+// carries the real size and length (the reference client sends both); otherwise the thumbnail size.
+func videoAncillary(kind string, width, height int, meta *videoMeta, capText *waCommon.MessageText, sidecar []byte) *waMediaTransport.VideoTransport_Ancillary {
+	var seconds *uint32
+	if meta != nil {
+		if meta.Width > 0 && meta.Height > 0 {
+			width, height = meta.Width, meta.Height
+		}
+		seconds = videoSeconds(meta.Seconds)
+	}
+	return &waMediaTransport.VideoTransport_Ancillary{
+		Height: proto.Uint32(uint32(height)), Width: proto.Uint32(uint32(width)), Seconds: seconds, Caption: capText,
+		GifPlayback: proto.Bool(kind == "gif"), Sidecar: sidecar, IsHd: proto.Bool(false),
+	}
 }
 
 //export courier_send_reaction
