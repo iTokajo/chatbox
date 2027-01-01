@@ -836,6 +836,30 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     }
+    // Test: a click on a chat row whose press and release straddle a list refresh
+    // (COURIER_TEST_CLICKREFRESH=refresh|plain). Prints which chat is open afterwards.
+    if let Ok(mode) = std::env::var("COURIER_TEST_CLICKREFRESH") {
+        let (weak, state) = (ui.as_weak(), state.clone());
+        slint::Timer::single_shot(Duration::from_millis(2500), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            use slint::platform::{PointerEventButton, WindowEvent};
+            let pos = slint::LogicalPosition::new(180.0, 300.0);
+            let before = ui.get_current_id();
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position: pos });
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position: pos, button: PointerEventButton::Left });
+            if mode == "refresh" {
+                refresh(&ui, &state.lock().unwrap(), false);
+            }
+            if mode == "reorder" {
+                // A new message moves another chat to the top while the button is down.
+                let mut st = state.lock().unwrap();
+                st.apply(core::Event { kind: "message".into(), thread_id: "907".into(), sender_id: "4".into(), msg_id: "click-test".into(), ts_ms: chrono::Utc::now().timestamp_millis(), text: "hi".into(), ..Default::default() });
+                refresh(&ui, &st, false);
+            }
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position: pos, button: PointerEventButton::Left });
+            eprintln!("test: click ({mode}) before={before} after={}", ui.get_current_id());
+        });
+    }
     // Test: open the shared menu for a message (and optionally pick an item).
     if let Ok(id) = std::env::var("COURIER_TEST_MENU") {
         let weak = ui.as_weak();
@@ -1330,7 +1354,53 @@ fn track_focus(ui: &AppWindow, state: Arc<Mutex<State>>) {
     });
 }
 
+thread_local! {
+    static CHAT_MODEL: std::rc::Rc<VecModel<ChatItem>> = std::rc::Rc::new(VecModel::default());
+    static REFRESHES: std::cell::Cell<(u32, Option<std::time::Instant>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+/// Updates the chat list in place: only rows whose content changed are touched, so rows keep
+/// their elements. (Replacing the whole model rebuilt every row, and a click whose press and
+/// release straddled a refresh was lost: while updates came in often, chats wouldn't switch.)
+fn apply_chats(ui: &AppWindow, new: Vec<ChatItem>) {
+    use slint::Model;
+    CHAT_MODEL.with(|model| {
+        if ui.get_chats().row_count() != model.row_count() || model.row_count() == 0 {
+            model.set_vec(new);
+            ui.set_chats(ModelRc::from(model.clone()));
+            return;
+        }
+        let n = new.len();
+        for (i, item) in new.into_iter().enumerate() {
+            if i < model.row_count() {
+                if model.row_data(i).as_ref() != Some(&item) {
+                    model.set_row_data(i, item);
+                }
+            } else {
+                model.push(item);
+            }
+        }
+        while model.row_count() > n {
+            model.remove(model.row_count() - 1);
+        }
+    });
+}
+
 fn refresh(ui: &AppWindow, st: &State, scroll: bool) {
+    // Counts only: how often the UI refreshes (a storm of refreshes makes everything redraw).
+    REFRESHES.with(|r| {
+        let (n, since) = r.get();
+        let since = since.unwrap_or_else(std::time::Instant::now);
+        let n = n + 1;
+        if since.elapsed() >= Duration::from_secs(60) {
+            if n > 120 {
+                eprintln!("refresh: {n} in the last {} s", since.elapsed().as_secs());
+            }
+            r.set((0, Some(std::time::Instant::now())));
+        } else {
+            r.set((n, Some(since)));
+        }
+    });
     let t0 = std::time::Instant::now();
     refresh_inner(ui, st, scroll);
     heads::sync(st);
@@ -1375,7 +1445,7 @@ fn refresh_inner(ui: &AppWindow, st: &State, scroll: bool) {
         SHOWN.call_once(|| eprintln!("startup: chat list on screen after {} ms", START.get().map_or(0, |s| s.elapsed().as_millis())));
     }
     if !dragging {
-        ui.set_chats(ModelRc::new(VecModel::from(chats)));
+        apply_chats(ui, chats);
     }
 
     let Some(cur) = st.current.as_ref().and_then(|id| st.threads.get(id)) else {
